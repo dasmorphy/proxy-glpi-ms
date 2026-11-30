@@ -17,6 +17,7 @@ cambian). Salvo que se indique otra cosa, están en
 5. [Devolver un registro a Comercial](#5-devolver-un-registro-a-comercial)
 6. [Devolver un registro a Técnica](#6-devolver-un-registro-a-técnica)
 7. [Documentos de la proforma (PDF / Excel)](#7-documentos-de-la-proforma-pdf--excel)
+8. [Exportar registros comerciales a Excel](#8-exportar-registros-comerciales-a-excel)
 
 ---
 
@@ -692,6 +693,12 @@ aprobar.
   agregada al final de `scripts.sql`; `NULL` en los avances normales).
 - `commercial_followup` con `"Devuelto a Técnica: <motivo>"`.
 
+`status_id = 9` solo lo pone este endpoint: `POST`/`PUT /register-commercial`
+con `status_id = 9` responden 400 (`_ensure_not_returned_status`). Puesto desde el
+formulario comercial, solo cambiaba la gestión y el registro no aparecía en Técnica
+(caso INS-2026-0079). Un registro en Proyectos o Financiera se devuelve primero a
+Comercial (sección 5) y luego a Técnica.
+
 El motivo se consulta con `GET /history-area-ticket/{id_inspection}` (incluye
 `reason`): el front toma el último registro Comercial → Técnica. No hay un endpoint
 propio para esto.
@@ -807,3 +814,42 @@ si el header no llega.
 
 `swagger_server/test/test_sale_quotation_pdf.py`,
 `swagger_server/test/test_sale_quotation_excel.py`.
+
+## 8. Exportar registros comerciales a Excel
+
+### Propósito
+
+Descargar en `.xlsx` lo que muestra la pestaña "Registrados" de `/tickets-comercial`.
+
+### Endpoint
+
+`GET /register-commercial/excel` (`download_ticket_commercial_excel`). Acepta los
+mismos query params que `GET /register-commercial` y los procesa igual:
+`InternalManagementUseCase.generate_ticket_commercial_excel` llama a
+`get_ticket_commercial` y pasa los registros serializados a
+`utils/commercial_records_excel.py`. No hay consulta propia: cualquier cambio de
+filtros en `GET /register-commercial` aplica también al Excel.
+
+### Reglas
+
+- Columnas = tabla "Registrados" del front: Solicitud (`code`), Fecha
+  (`created_at` de la gestión), Cliente, Ubicación, Título, Contacto, Prioridad,
+  Estado (`status_name`, o `status` si no hay), Asesor (`name_sale_user`), Usuario
+  (`created_by` de la gestión) y Último seguimiento (`last_followup_at`).
+- Orden: el de `GET /register-commercial` (`created_at` desc). Vacíos como `N/A`.
+- Fechas en `dd/mm/yyyy hh:mm` tal como se guardan (sin zona horaria, igual que el
+  front que las muestra en UTC).
+- `client_id` acepta varios ids separados por coma (`1,2,3`), en ambos endpoints.
+- Nombre: `registros-comercial-<AAAAMMDD-HHMM>.xlsx` en `Content-Disposition`.
+
+### Front (pw-tickets)
+
+`tickets-commercial`, pestaña Registrados: barra de filtros (fecha, cliente, estado,
+origen, tipo de solución y asesor) que se aplica a la tabla y al botón "Exportar
+Excel" (`GlpiService.downloadTicketsCommercialExcel`; comparte los params con
+`getTicketsCommercial` en `commercialParams`). El rol `asesor_ventas` no ve el
+filtro de asesor: siempre se envía su `sales_user`.
+
+### Tests
+
+`swagger_server/test/test_commercial_records_excel.py`.

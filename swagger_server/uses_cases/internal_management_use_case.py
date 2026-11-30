@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 import re
 import uuid
 
@@ -10,6 +11,7 @@ from swagger_server.utils.inspection_documents import (
     document_name,
     resolve_document_path,
 )
+from swagger_server.utils.commercial_records_excel import generate_commercial_records_excel
 from swagger_server.utils.proforma_excel import generate_proforma_excel
 from swagger_server.utils.proforma_pdf import format_quantity, generate_proforma_pdf
 
@@ -472,6 +474,14 @@ class InternalManagementUseCase:
             }
             for management, ticket, origin_name, type_solution_name, status_name, last_followup_at, sales_user_fullname, sale_quotation in rows
         ]
+
+    def generate_ticket_commercial_excel(self, headers, params, internal, external):
+        """Excel de GET /register-commercial con los mismos filtros.
+        Retorna (bytes, nombre del archivo)."""
+        records = self.get_ticket_commercial(headers, params, internal, external)
+        now = datetime.now()
+        content = generate_commercial_records_excel(records, generated_at=now)
+        return content, f"registros-comercial-{now.strftime('%Y%m%d-%H%M')}.xlsx"
 
     @staticmethod
     def _amount(value):

@@ -1010,6 +1010,7 @@ class InternalManagementRepository:
                 if self._assistance_sent_to_financial(session, ticket):
                     # Ya descontó stock con su proforma aprobada
                     raise CustomAPIException(self.ASSISTANCE_APPROVED_LOCKED, 400)
+                self._ensure_not_returned_status(body)
 
                 if body.get('status_id') == 5:
                     # La Asistencia va directo a Financiera; el resto, a Proyectos
@@ -1715,6 +1716,7 @@ class InternalManagementRepository:
                         "hasta que Técnica lo vuelva a aprobar",
                         400,
                     )
+                self._ensure_not_returned_status(body)
                 if self._assistance_sent_to_financial(session, ticket) and (
                     body.get('sale_quotation')
                     or (
@@ -2358,6 +2360,17 @@ class InternalManagementRepository:
                     internal,
                     external,
                 )
+
+    @classmethod
+    def _ensure_not_returned_status(cls, body):
+        """"Devuelto a Técnica" (9) solo lo pone return_to_technical: puesto a mano
+        desde el formulario comercial deja el registro técnico Aprobado y la
+        inspección en su área, y no aparece en Técnica (caso INS-2026-0079)."""
+        if body.get('status_id') == cls.COMMERCIAL_STATUS_RETURNED_TECHNICAL:
+            raise CustomAPIException(
+                "Para devolver el registro a Técnica use la opción Devolver a Técnica",
+                400,
+            )
 
     @staticmethod
     def _ensure_returnable(session, inspection_id, target_area):

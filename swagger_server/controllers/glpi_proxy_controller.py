@@ -311,6 +311,41 @@ class GlpiProxyView(MethodView):
 
         return response, status_code
 
+    def download_ticket_commercial_excel(self, **kwargs):
+        """Excel de los registros comerciales; mismos filtros que GET /register-commercial."""
+        internal_process = (None, None)
+        function_name = "download_ticket_commercial_excel"
+        try:
+            start_time = default_timer()
+            internal_transaction_id = str(generate_internal_transaction_id())
+            external_transaction_id = request.headers.get('externalTransactionId')
+            internal_process = (internal_transaction_id, external_transaction_id)
+            logger.info(
+                f"start request: {function_name}, channel: {request.headers.get('channel')}",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            content, name = self.internal_management_use_case.generate_ticket_commercial_excel(
+                headers,
+                request.args,
+                internal_transaction_id,
+                external_transaction_id,
+            )
+            logger.info(
+                f"Fin de la transacción, procesada en : {default_timer() - start_time} milisegundos",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            return send_file(
+                BytesIO(content),
+                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                as_attachment=True,
+                download_name=name,
+            )
+        except Exception as ex:
+            return CustomAPIException.check_exception(ex, function_name, internal_process)
+
 
     def get_type_solution(self):
         internal_process = (None, None)

@@ -149,6 +149,19 @@ class TestReturnToTechnical(unittest.TestCase):
             self.repository.post_ticket_commercial(body, None, None, files=[])
         self.assertEqual(400, error.exception.status_code)
 
+    def test_commercial_form_cannot_set_returned_status(self):
+        body = {"inspection_id": 45, "user": "dmales", "status_id": RETURNED}
+        with self.assertRaises(CustomAPIException) as error:
+            self.repository.update_ticket_commercial(body, None, None)
+        self.assertEqual(400, error.exception.status_code)
+        self.assertIn("Devolver a Técnica", str(error.exception))
+        with self.assertRaises(CustomAPIException) as error:
+            self.repository.post_ticket_commercial(body, None, None, files=[])
+        self.assertEqual(400, error.exception.status_code)
+        with self.session() as session:
+            self.assertEqual(7, session.get(CommercialTicketManagement, 9).status_id)
+            self.assertEqual("Aprobado", session.get(TechnicalTicketManagement, 4).status)
+
     def test_technical_correction_and_reapproval_resume_commercial(self):
         self.return_it()
 
