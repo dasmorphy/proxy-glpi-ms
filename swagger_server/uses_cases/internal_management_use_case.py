@@ -14,6 +14,7 @@ from swagger_server.utils.inspection_documents import (
 from swagger_server.utils.commercial_records_excel import generate_commercial_records_excel
 from swagger_server.utils.proforma_excel import generate_proforma_excel
 from swagger_server.utils.proforma_pdf import format_quantity, generate_proforma_pdf
+from swagger_server.utils.proforma_word import generate_proforma_word
 
 PROJECT_NAME_MAX_LENGTH = 80
 
@@ -636,6 +637,12 @@ class InternalManagementUseCase:
         quotation, data = self._build_sale_quotation_document(id_quote, internal, external)
         content = generate_proforma_pdf(data)
         return content, sale_quotation_file_name(quotation, data["project"], "pdf")
+
+    def generate_sale_quotation_word(self, id_quote, internal, external):
+        """Retorna la proforma en Word (mismo contenido que el PDF) y el nombre del archivo."""
+        quotation, data = self._build_sale_quotation_document(id_quote, internal, external)
+        content = generate_proforma_word(data)
+        return content, sale_quotation_file_name(quotation, data["project"], "docx")
 
     def generate_sale_quotation_excel(self, id_quote, internal, external):
         """Retorna el Excel de la proforma en bytes y el nombre del archivo."""

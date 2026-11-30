@@ -16,7 +16,7 @@ cambian). Salvo que se indique otra cosa, están en
 4. [Registro de proveedores](#4-registro-de-proveedores)
 5. [Devolver un registro a Comercial](#5-devolver-un-registro-a-comercial)
 6. [Devolver un registro a Técnica](#6-devolver-un-registro-a-técnica)
-7. [Documentos de la proforma (PDF / Excel)](#7-documentos-de-la-proforma-pdf--excel)
+7. [Documentos de la proforma (PDF / Word / Excel)](#7-documentos-de-la-proforma-pdf--word--excel)
 8. [Exportar registros comerciales a Excel](#8-exportar-registros-comerciales-a-excel)
 
 ---
@@ -746,26 +746,32 @@ pendientes siguen las reglas de la sección 1:
 
 `swagger_server/test/test_return_to_technical.py`.
 
-## 7. Documentos de la proforma (PDF / Excel)
+## 7. Documentos de la proforma (PDF / Word / Excel)
 
 ### Propósito
 
-Descargar la proforma (`internal_management.sale_quotation`) para el cliente (PDF)
+Descargar la proforma (`internal_management.sale_quotation`) para el cliente (PDF o Word)
 o para uso interno con el detalle de costos (Excel).
 
 ### Endpoints
 
 - `GET /sale-quotation/{id_quote}/pdf` (`inline=true` para verla en el navegador):
   cotización para el cliente, sin costos ni ganancias.
+- `GET /sale-quotation/{id_quote}/word`: la misma cotización del PDF en `.docx`
+  (`utils/proforma_word.py`, python-docx), editable por el asesor. Mismo contenido,
+  orden y colores; Word no admite degradados ni esquinas redondeadas en tablas, así
+  que esos bloques van en color plano. El logo usa `resources/static/logo_telearseg.png`
+  y `logo_telearseg_icon.png` (PNG generados desde el SVG; python-docx no inserta SVG):
+  si cambia el SVG hay que regenerarlos.
 - `GET /sale-quotation/{id_quote}/excel`: `.xlsx` con cliente, RUC, proyecto,
   solicitante, asesor y fecha; por ítem: modelo, descripción, tipo, cantidad, costo,
   ganancia %, ganancia $, PVP y total; luego subtotal, IVA, total y condiciones.
 
 ### Reglas
 
-Ambos salen de `InternalManagementUseCase._build_sale_quotation_document`:
+Los tres salen de `InternalManagementUseCase._build_sale_quotation_document`:
 
-- Asesor (header del PDF y fila "Asesor" del Excel): `attributes.fullname` de
+- Asesor (header del PDF/Word y fila "Asesor" del Excel): `attributes.fullname` de
   `public.users` del asesor asignado a la inspección (`inspection_technical.sales_user`);
   si no hay asesor asignado, del usuario que creó la proforma (`sale_quotation.created_by`).
   Sin `fullname`, se muestra el login.
@@ -773,7 +779,7 @@ Ambos salen de `InternalManagementUseCase._build_sale_quotation_document`:
 - Materiales varios: modelo `M/V` por defecto y descripción armada con sus
   componentes (`sale_additional_materials`).
 - Mano de obra: modelo `M/V` por defecto.
-- Nombre del archivo (`sale_quotation_file_name`): `<quote_number> - <proyecto>.pdf|xlsx`,
+- Nombre del archivo (`sale_quotation_file_name`): `<quote_number> - <proyecto>.pdf|docx|xlsx`,
   p. ej. `JPEREZ-0042 - Instalación cámaras bodega norte.pdf`. `quote_number` es
   `<código del asesor>-<id_quote 4 dígitos>`; proyecto = `inspection_technical.title_ticket`
   sin caracteres inválidos en nombres de archivo y recortado a 80 caracteres. Sin
@@ -804,16 +810,18 @@ ganancia $ = PVP - costo               # 14,83 = 30 % de 49,44
 
 ### Front (pw-tickets)
 
-`ticket-detail-sidebar`: botones ver/descargar PDF y descargar Excel
-(`GlpiService.downloadSaleQuote` / `downloadSaleQuoteExcel`, con `observe: 'response'`).
+`ticket-detail-sidebar`: botones ver/descargar PDF, descargar Excel y descargar Word
+(`GlpiService.downloadSaleQuote` / `downloadSaleQuoteExcel` / `downloadSaleQuoteWord`,
+con `observe: 'response'`).
 El nombre de la descarga se toma de `Content-Disposition` con
-`UtilsService.fileNameFromHeaders`; `cotizacion-<id>.pdf` / `proforma-<id>.xlsx` solo
+`UtilsService.fileNameFromHeaders`; `cotizacion-<id>.pdf|docx` / `proforma-<id>.xlsx` solo
 si el header no llega.
 
 ### Tests
 
 `swagger_server/test/test_sale_quotation_pdf.py`,
-`swagger_server/test/test_sale_quotation_excel.py`.
+`swagger_server/test/test_sale_quotation_excel.py`,
+`swagger_server/test/test_sale_quotation_word.py`.
 
 ## 8. Exportar registros comerciales a Excel
 
