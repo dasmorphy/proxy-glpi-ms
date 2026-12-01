@@ -38,6 +38,7 @@ from swagger_server.models.db.inspection_technical_assignments import (
     InspectionTechnicalAssignment,
 )
 from swagger_server.resources.databases.postgresql import PostgreSQLClient
+from swagger_server.repository.work_item_repository import WorkItemRepository
 from swagger_server.utils.inspection_documents import (
     clean_files,
     document_mimetype,
@@ -608,6 +609,11 @@ class InternalManagementRepository:
                         new_inspection.id_inspection
                     )
 
+                # Caso creado desde un trabajo del tablero: queda vinculado en la
+                # misma transacción (sección 9 de docs/logica-negocio.md)
+                if body.get("work_item_id") not in (None, ""):
+                    self._link_new_inspection_to_work_item(session, new_inspection, body)
+
                 new_history_area = HistoryAreaTicket(
                     ticket_id=new_inspection.id_inspection,
                     previous_area="Técnica",
@@ -633,6 +639,21 @@ class InternalManagementRepository:
 
             finally:
                 session.close()
+
+    @staticmethod
+    def _link_new_inspection_to_work_item(session, inspection, body):
+        """work_item_id en POST /inspection: el front envía también role y
+        user_id de la sesión, con los mismos permisos que vincular desde el trabajo."""
+        try:
+            work_item_id = int(body.get("work_item_id"))
+            user_id = uuid.UUID(str(body["user_id"])) if body.get("user_id") else None
+        except (TypeError, ValueError):
+            raise CustomAPIException("work_item_id o user_id no son válidos", 400)
+        actor = {"role": body.get("role"), "user": body.get("user"), "user_id": user_id}
+        work_item = WorkItemRepository.lock_for_link(session, work_item_id)
+        if not WorkItemRepository.can_follow_up(work_item, actor):
+            raise CustomAPIException("No tiene permisos sobre el trabajo", 403)
+        WorkItemRepository.link_in_session(session, work_item, inspection, actor)
 
     def update_inspection_technical(self, id_inspection, body, internal, external):
         with self.db_telearseg.session_factory() as session:

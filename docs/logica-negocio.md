@@ -18,6 +18,7 @@ cambian). Salvo que se indique otra cosa, están en
 6. [Devolver un registro a Técnica](#6-devolver-un-registro-a-técnica)
 7. [Documentos de la proforma (PDF / Word / Excel)](#7-documentos-de-la-proforma-pdf--word--excel)
 8. [Exportar registros comerciales a Excel](#8-exportar-registros-comerciales-a-excel)
+9. [Tablero de trabajos](#9-tablero-de-trabajos)
 
 ---
 
@@ -861,3 +862,142 @@ filtro de asesor: siempre se envía su `sales_user`.
 ### Tests
 
 `swagger_server/test/test_commercial_records_excel.py`.
+
+---
+
+## 9. Tablero de trabajos
+
+### Propósito
+
+Reemplaza la hoja "Trabajos" de `seguimiento.xlsx`: un tablero kanban con lo que
+hace cada área, quién tiene la pelota y cuál es el próximo paso. Desde un trabajo
+se crean inspecciones, soportes o asistencias, que siguen el flujo de siempre.
+
+Código propio, separado del resto: `controllers/work_item_controller.py`
+(`WorkItemView`), `uses_cases/work_item_use_case.py` (valida la entrada),
+`repository/work_item_repository.py` (reglas y transacciones) y
+`models/db/work_item.py`. Migración al final de `scripts.sql` (*TABLERO DE TRABAJOS*).
+
+### Tablas
+
+- `internal_management.work_item`: el trabajo. `status`, `assigned_role` (rol dueño),
+  `waiting_role` (rol que tiene la pelota mientras está bloqueado), `assignee_id`
+  (`public.users.id_user`, sin FK) + `assignee_name`, fechas (`scheduled_date`,
+  `commitment_date`, `next_step_date`), `current_situation`, `next_step`, los checks de
+  cierre (`report_delivered`, `uploaded_to_vision`, `invoiced`), `version` (bloqueo
+  optimista) y `deleted_at` (borrado lógico). `code` = `TRB-<año>-<id 4 dígitos>`.
+- `internal_management.work_item_event`: bitácora (`created`, `edited`, `status`,
+  `area`, `assignee`, `follow_up`, `comment`, `checklist`, `linked`, `unlinked`).
+- `internal_management.inspection_technical.work_item_id`: un trabajo tiene 0..N
+  casos; un caso pertenece como máximo a un trabajo.
+
+`scripts.sql` protege dos reglas con `CHECK`: `Por asignar` si y solo si
+`assigned_role IS NULL`, y `Cerrado` solo con los tres checks.
+
+### Áreas = roles
+
+El área de un trabajo es el rol que lo gestiona (`WORK_ROLES`): `jefe_tecnico`
+(Técnico), `jefe_comercial` (Comercial), `proyectos` (Proyectos), `jefe_sistemas`
+(Sistemas) y `jefe_contable` (Contabilidad). `coordinador_tecnico` gestiona el
+tablero de `jefe_tecnico` (`ROLE_ALIASES`). Admin = `admin`, `admin_tlsg`.
+
+El front envía el rol de la sesión en cada petición (actor): en los GET y el DELETE
+como query params `role`, `user`, `user_id`; en los POST/PUT dentro de `data`. `role`
+es obligatorio (400). **La API confía en el rol que envía el front**: no lo valida
+contra `public.users.role_id`.
+
+| Actor | Ve | Gestiona (editar, reasignar, cerrar, desvincular) | Seguimiento (mover salvo cerrar, seguimiento, checks, comentar, vincular) |
+|---|---|---|---|
+| Admin | Todo | Todo | Todo |
+| Jefe de un rol | Dueño = su rol, o en espera de su rol | Dueño = su rol | Dueño o en espera de su rol |
+| Otro (técnico, asesor) | Donde es `assignee_id` | — | Donde es `assignee_id` |
+
+Un trabajo que el actor no ve responde 404. Cada trabajo devuelve `can_manage` y
+`can_follow_up` para que el front muestre u oculte acciones.
+
+### Estados
+
+`Por asignar`, `Pendiente de ejecutar`, `Programado`, `En ejecución`, bloqueados
+(`Pendiente informe / aprobación de proforma`, `En validación`, `En pausa`,
+`En espera – cliente`), `Finalizado`, `Cerrado`. Respecto al Excel:
+
+- "⚠ Retrasado – crítico" ya no es un estado: `is_overdue` se calcula
+  (`commitment_date` vencida y el trabajo no está Finalizado ni Cerrado).
+- "Finalizado – pendiente Visión / informe / facturar" son los checks de cierre.
+- Responsable "Cliente" es el estado `En espera – cliente`.
+
+Reglas de `POST /work-items/{id}/status` (`change_status`):
+
+- `Cerrado` es final: no se mueve ni se edita (400). Los comentarios sí se permiten.
+- No se vuelve a `Por asignar` (400): se edita y se quita el rol (solo el admin).
+- Salir de `Por asignar` exige `assigned_role` y lo hace el admin (403).
+- Los bloqueados y `Finalizado` exigen `note`, que pasa a `current_situation`.
+- `waiting_role` solo se guarda en los bloqueados; al salir de ellos se limpia.
+- `Cerrado`: desde `Finalizado`, con los tres checks y por quien gestiona el trabajo.
+- Los checks (`POST .../checklist`) solo se marcan en `Finalizado`.
+- `version` (opcional en status, follow-up, checklist y PUT): si no coincide, 409.
+
+Alta (`POST /work-items`): admin o jefe (403 al resto). El jefe siempre crea para su
+rol aunque envíe otro; el admin elige el rol o lo deja `Por asignar`. Se valida que el
+cliente exista y la ubicación sea de ese cliente, y que `assignee_id` exista en
+`public.users`.
+
+### Consulta
+
+`GET /work-items`: filtros `assigned_role`, `client_id` (varios con coma),
+`assignee_id`, `priority`, `status` (varios con coma), `search`, `mine`, `alerts`
+(retrasado, próximo paso vencido o 5+ días sin actualizar) e `include_closed`. Sin
+`include_closed`, los cerrados hace más de 30 días no salen. Calculados por trabajo:
+`is_overdue`, `next_step_state` (`overdue` / `today` / `soon` a 2 días), 
+`days_since_update`, `is_stale`, `has_alert`, `linked_count`. Las fechas se comparan
+con la fecha del servidor.
+
+`GET /work-items/summary`: conteos por estado y por rol (abiertos, retrasados,
+bloqueados, por cerrar, sin actualizar); equivale a la hoja "Resumen".
+`GET /work-items/{id}`: además `events` (más reciente primero) y `linked_records`.
+`GET /work-items/catalogs`: roles, estados, prioridades y checks.
+
+### Vínculo con inspecciones
+
+- **Crear el caso desde el trabajo**: `POST /inspection` con `work_item_id` en `data`
+  (más `role` y `user_id` de la sesión). `_link_new_inspection_to_work_item` lo
+  vincula en la misma transacción del alta, con los permisos de seguimiento.
+- **Vincular uno existente**: `POST /work-items/{id}/inspections` (`inspection_id`).
+- **Desvincular**: `DELETE /work-items/{id}/inspections/{inspection_id}` (gestión).
+
+Validaciones (`link_in_session`): trabajo no cerrado, la inspección es del mismo
+cliente (si tiene `client_id`) y no está vinculada a otro trabajo. Cada vínculo deja
+un evento con `inspection_id`. `GET /inspection` devuelve `work_item_id`.
+
+**El flujo de la inspección no mueve el trabajo** (decisión del 2026-11-30): el
+estado, el rol en espera y los checks de cierre del trabajo se cambian solo a mano
+desde el tablero. El vínculo es de referencia: el detalle del trabajo muestra el
+estado de cada caso (`linked_records`) para que el jefe decida. Ningún endpoint del
+flujo (registro técnico, comercial, financiero, aprobaciones, devoluciones) toca
+`work_item`.
+
+No se valida que, al editar el cliente de una inspección vinculada, siga siendo el
+del trabajo.
+
+### Front (pw-tickets)
+
+- `services/work-item.service.ts`: llamadas a `/work-items`. Envía el actor desde la
+  sesión (`role`, `user`, `id_user` del JWT). Guarda la lista en un signal y, después
+  de cada cambio, la recarga y avanza `changes` para refrescar el detalle abierto.
+  Envía `version` en status, follow-up, checklist y PUT; ante un 409 recarga.
+- `pages/tables/work-items` (ruta `/trabajos`, menú "Trabajos"): tablero, tabla y
+  resumen. Los filtros se aplican en el front sobre la lista que devuelve el API. El
+  resumen se calcula ahí mismo (no usa `/work-items/summary`) para respetar los
+  filtros. Las acciones se muestran según `can_manage` / `can_follow_up`.
+  `/trabajos?id=X` abre el detalle.
+- Crear un caso desde el trabajo: navega a `/nueva-inspeccion?work_item_id=X&type=...`.
+  `inspection-form` precarga cliente, ubicación, título, prioridad (`Crítica` →
+  `Urgente`) y responsable, y envía `work_item_id`, `role` y `user_id`; al guardar
+  vuelve a `/trabajos?id=X`. "Vincular existente" lista los casos del cliente sin
+  `work_item_id` (`GET /inspection?client_id=`).
+- Responsables posibles por área (`AREA_MEMBER_ROLES` en `models/work-item.ts`):
+  usuarios de `all-users` con los roles del área.
+
+### Tests
+
+`swagger_server/test/test_work_items.py`.

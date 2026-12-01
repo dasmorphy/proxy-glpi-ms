@@ -1292,3 +1292,121 @@ ALTER TABLE internal_management.inspection_documents
 
 CREATE INDEX IF NOT EXISTS inspection_documents_management_idx
     ON internal_management.inspection_documents (management_technical_id);
+
+
+-- TABLERO DE TRABAJOS (ver docs/logica-negocio.md, sección 9)
+-- Reemplaza la hoja "Trabajos" de seguimiento.xlsx. El área de un trabajo es el ROL
+-- que lo gestiona (jefe_tecnico, jefe_comercial, proyectos, jefe_sistemas, jefe_contable);
+-- assigned_role NULL = "Por asignar". Estados, prioridades y roles se validan en la API
+-- (WorkItemRepository); aquí solo se protegen las reglas que no deben romperse nunca.
+CREATE SEQUENCE IF NOT EXISTS internal_management.work_item_id_seq;
+
+CREATE TABLE IF NOT EXISTS internal_management.work_item
+(
+    id_work_item integer NOT NULL DEFAULT nextval('internal_management.work_item_id_seq'::regclass),
+    code text,
+    client_id integer NOT NULL,
+    location_id integer,
+    title text NOT NULL,
+    description text,
+    status text NOT NULL,
+    assigned_role text,
+    waiting_role text,
+    assignee_id uuid,
+    assignee_name text,
+    priority text NOT NULL DEFAULT 'Media',
+    scheduled_date date,
+    commitment_date date NOT NULL,
+    current_situation text,
+    next_step text,
+    next_step_date date,
+    report_delivered boolean NOT NULL DEFAULT false,
+    uploaded_to_vision boolean NOT NULL DEFAULT false,
+    invoiced boolean NOT NULL DEFAULT false,
+    closed_at timestamp without time zone,
+    version integer NOT NULL DEFAULT 1,
+    created_by text,
+    updated_by text,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now(),
+    deleted_at timestamp without time zone,
+    CONSTRAINT work_item_pkey PRIMARY KEY (id_work_item),
+    CONSTRAINT work_item_code_unique UNIQUE (code),
+    CONSTRAINT work_item_client_fkey FOREIGN KEY (client_id)
+        REFERENCES technical.clients (id_client) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE NO ACTION,
+    CONSTRAINT work_item_location_fkey FOREIGN KEY (location_id)
+        REFERENCES technical.clients_location (id_location) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE NO ACTION,
+    -- "Por asignar" si y solo si no tiene rol dueño
+    CONSTRAINT work_item_unassigned_check CHECK ((assigned_role IS NULL) = (status = 'Por asignar')),
+    -- No se cierra sin informe, Visión y facturación
+    CONSTRAINT work_item_closed_check CHECK (
+        status <> 'Cerrado' OR (report_delivered AND uploaded_to_vision AND invoiced)
+    ),
+    CONSTRAINT work_item_priority_check CHECK (priority IN ('Baja', 'Media', 'Alta', 'Crítica'))
+);
+
+ALTER SEQUENCE internal_management.work_item_id_seq
+    OWNED BY internal_management.work_item.id_work_item;
+
+ALTER TABLE IF EXISTS internal_management.work_item
+    OWNER to telearseg;
+
+-- Tablero por rol (dueño o en espera) y alertas de vencimiento
+CREATE INDEX IF NOT EXISTS work_item_board_idx
+    ON internal_management.work_item (assigned_role, status) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS work_item_waiting_idx
+    ON internal_management.work_item (waiting_role) WHERE waiting_role IS NOT NULL;
+CREATE INDEX IF NOT EXISTS work_item_assignee_idx
+    ON internal_management.work_item (assignee_id);
+CREATE INDEX IF NOT EXISTS work_item_client_idx
+    ON internal_management.work_item (client_id);
+CREATE INDEX IF NOT EXISTS work_item_due_idx
+    ON internal_management.work_item (commitment_date, next_step_date) WHERE status <> 'Cerrado';
+
+-- Bitácora del trabajo
+CREATE SEQUENCE IF NOT EXISTS internal_management.work_item_event_id_seq;
+
+CREATE TABLE IF NOT EXISTS internal_management.work_item_event
+(
+    id_event integer NOT NULL DEFAULT nextval('internal_management.work_item_event_id_seq'::regclass),
+    work_item_id integer NOT NULL,
+    -- created, edited, status, area, assignee, follow_up, comment, checklist, linked, unlinked
+    event_type text NOT NULL,
+    from_value text,
+    to_value text,
+    note text,
+    inspection_id integer,
+    created_by text,
+    created_by_role text,
+    created_at timestamp without time zone DEFAULT now(),
+    CONSTRAINT work_item_event_pkey PRIMARY KEY (id_event),
+    CONSTRAINT work_item_event_work_item_fkey FOREIGN KEY (work_item_id)
+        REFERENCES internal_management.work_item (id_work_item) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE CASCADE
+);
+
+ALTER SEQUENCE internal_management.work_item_event_id_seq
+    OWNED BY internal_management.work_item_event.id_event;
+
+ALTER TABLE IF EXISTS internal_management.work_item_event
+    OWNER to telearseg;
+
+CREATE INDEX IF NOT EXISTS work_item_event_work_item_idx
+    ON internal_management.work_item_event (work_item_id, created_at DESC);
+
+-- Vínculo con el flujo actual: un trabajo tiene 0..N inspecciones / soportes / asistencias.
+-- Es solo referencia: el estado de la inspección no mueve el trabajo (se mueve a mano).
+ALTER TABLE internal_management.inspection_technical
+    ADD COLUMN IF NOT EXISTS work_item_id integer,
+    ADD CONSTRAINT inspection_technical_work_item_fkey FOREIGN KEY (work_item_id)
+        REFERENCES internal_management.work_item (id_work_item) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS inspection_technical_work_item_idx
+    ON internal_management.inspection_technical (work_item_id);

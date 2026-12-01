@@ -47,6 +47,10 @@ class InspectionTechnical(Base):
     responsible_name = Column(Text)
     sales_user = Column(Text)
     approve_support = Column(Boolean)
+    # Trabajo del tablero de seguimiento al que pertenece (sección 9 de la doc).
+    # La FK está en scripts.sql; aquí va sin ForeignKey para no obligar a cargar
+    # el modelo WorkItem en los tests que solo usan inspecciones
+    work_item_id = Column(Integer)
 
     created_by = Column(Text)
     updated_by = Column(Text)

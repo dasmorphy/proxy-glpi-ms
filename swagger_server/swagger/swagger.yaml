@@ -902,6 +902,9 @@ paths:
                     commitment_date; end_date no puede ser anterior a start_date) y
                     assigned_technicians (lista de id_user del personal técnico; obligatoria
                     con al menos uno para Soporte y Asistencia, se ignora en una Inspección).
+                    Opcional work_item_id: crea el caso vinculado a ese trabajo del tablero
+                    (mismo cliente, trabajo no cerrado); en ese caso se envían también role y
+                    user_id de la sesión para validar permisos sobre el trabajo.
                   example: '{"client_id": 1, "ubication_id": 1, "client_name": "TELEARGEG", "ubication_name": "GUAYAS", "contact": "Daniel", "case_type": "Cotización", "priority": "Alta", "responsible_id": "fcea920f-7412-b5da-7be0-cf42b8c93759", "responsible_name": "Daniel", "management_status": "En proceso", "title_ticket": "Propuesta zentinel", "commitment_date": "2024-06-01T12:00:00Z", "status": "En proceso", "user": "dmales", "type": "Inspección", "assigned_technicians": []}'
                 files:
                   $ref: "#/components/schemas/InspectionDocumentFiles"
@@ -3007,6 +3010,517 @@ paths:
         "500":
           $ref: "#/components/responses/ErrorResponse"
       x-openapi-router-controller: swagger_server.controllers.glpi_proxy_controller.GlpiProxyView
+  /work-items/catalogs:
+    get:
+      tags:
+      - Work Items
+      summary: Roles (áreas), estados, prioridades y checks de cierre del tablero de trabajos
+      operationId: get_work_item_catalogs
+      parameters:
+        - $ref: "#/components/parameters/ExternalTransactionIdHeader"
+        - $ref: "#/components/parameters/ChannelHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items:
+    get:
+      tags:
+      - Work Items
+      summary: Trabajos visibles para el rol de la sesión
+      description: >-
+        Admin (admin, admin_tlsg) ve todo; un jefe (jefe_tecnico, jefe_comercial,
+        proyectos, jefe_sistemas, jefe_contable; coordinador_tecnico gestiona el de
+        jefe_tecnico) ve los trabajos de su rol o en espera de su rol; el resto, los
+        que tiene como responsable (user_id). Incluye los cerrados de los últimos 30
+        días salvo include_closed=true. is_overdue, next_step_state, is_stale y los
+        permisos (can_manage, can_follow_up) se calculan en cada trabajo.
+      operationId: get_work_items
+      parameters:
+        - $ref: "#/components/parameters/WorkItemRole"
+        - $ref: "#/components/parameters/WorkItemUser"
+        - $ref: "#/components/parameters/WorkItemUserId"
+        - name: assigned_role
+          in: query
+          required: false
+          schema:
+            type: string
+            example: jefe_tecnico
+        - name: client_id
+          in: query
+          required: false
+          description: Uno o varios ids separados por coma
+          schema:
+            type: string
+            example: "1,2"
+        - name: assignee_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: priority
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [Baja, Media, Alta, Crítica]
+        - name: status
+          in: query
+          required: false
+          description: Uno o varios estados separados por coma
+          schema:
+            type: string
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: mine
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: alerts
+          in: query
+          required: false
+          description: Solo retrasados, con próximo paso vencido o sin actualizar
+          schema:
+            type: boolean
+        - name: include_closed
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/ExternalTransactionIdHeader"
+        - $ref: "#/components/parameters/ChannelHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+    post:
+      tags:
+      - Work Items
+      summary: Crea un trabajo
+      description: >-
+        Lo crean el admin o un jefe. El jefe siempre lo crea para su propio rol; el
+        admin puede elegir el rol o dejarlo sin asignar (estado Por asignar).
+      operationId: post_work_item
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - $ref: "#/components/schemas/WorkItemFields"
+                channel:
+                  type: string
+                  example: TLSG_WEB
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/summary:
+    get:
+      tags:
+      - Work Items
+      summary: Conteos por estado y por rol (hoja "Resumen" del Excel)
+      operationId: get_work_items_summary
+      parameters:
+        - $ref: "#/components/parameters/WorkItemRole"
+        - $ref: "#/components/parameters/WorkItemUser"
+        - $ref: "#/components/parameters/WorkItemUserId"
+        - $ref: "#/components/parameters/ExternalTransactionIdHeader"
+        - $ref: "#/components/parameters/ChannelHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}:
+    get:
+      tags:
+      - Work Items
+      summary: Detalle del trabajo con su bitácora y casos vinculados
+      operationId: get_work_item
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+        - $ref: "#/components/parameters/WorkItemRole"
+        - $ref: "#/components/parameters/WorkItemUser"
+        - $ref: "#/components/parameters/WorkItemUserId"
+        - $ref: "#/components/parameters/ExternalTransactionIdHeader"
+        - $ref: "#/components/parameters/ChannelHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+    put:
+      tags:
+      - Work Items
+      summary: Edita los datos del trabajo (no el estado)
+      description: >-
+        Solo quien gestiona el trabajo (admin o jefe del rol dueño). Envía los campos a
+        cambiar; client_id siempre. assigned_role cambia el rol dueño (solo el admin
+        puede dejarlo en null). version evita pisar cambios de otro usuario (409).
+      operationId: put_work_item
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - $ref: "#/components/schemas/WorkItemFields"
+                    - $ref: "#/components/schemas/WorkItemVersion"
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/status:
+    post:
+      tags:
+      - Work Items
+      summary: Mueve el trabajo a otro estado (arrastre en el tablero)
+      description: >-
+        No se vuelve a Por asignar (se edita y se quita el rol). Salir de Por asignar
+        exige assigned_role y lo hace el admin. Los estados bloqueados y Finalizado
+        exigen note (queda como situación actual). waiting_role solo aplica a los
+        bloqueados. Cerrado: desde Finalizado, con los tres checks y por quien
+        gestiona el trabajo. Un trabajo Cerrado no se mueve.
+      operationId: change_work_item_status
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - $ref: "#/components/schemas/WorkItemVersion"
+                    - type: object
+                      required:
+                      - status
+                      properties:
+                        status:
+                          type: string
+                          example: En validación
+                        note:
+                          nullable: true
+                          type: string
+                          example: Material solicitado; falta aprobación de compra
+                        assigned_role:
+                          nullable: true
+                          type: string
+                          example: jefe_tecnico
+                        waiting_role:
+                          nullable: true
+                          type: string
+                          example: jefe_contable
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/follow-up:
+    post:
+      tags:
+      - Work Items
+      summary: Actualiza situación actual y próximo paso
+      operationId: update_work_item_follow_up
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - $ref: "#/components/schemas/WorkItemVersion"
+                    - type: object
+                      required:
+                      - current_situation
+                      properties:
+                        current_situation:
+                          type: string
+                        next_step:
+                          nullable: true
+                          type: string
+                        next_step_date:
+                          nullable: true
+                          type: string
+                          format: date
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/checklist:
+    post:
+      tags:
+      - Work Items
+      summary: Marca o desmarca los checks de cierre de un trabajo Finalizado
+      operationId: update_work_item_checklist
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - $ref: "#/components/schemas/WorkItemVersion"
+                    - type: object
+                      properties:
+                        report_delivered:
+                          type: boolean
+                        uploaded_to_vision:
+                          type: boolean
+                        invoiced:
+                          type: boolean
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/comments:
+    post:
+      tags:
+      - Work Items
+      summary: Agrega un comentario a la bitácora
+      operationId: add_work_item_comment
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - type: object
+                      required:
+                      - comment
+                      properties:
+                        comment:
+                          type: string
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/inspections:
+    post:
+      tags:
+      - Work Items
+      summary: Vincula una inspección / soporte / asistencia existente al trabajo
+      description: >-
+        La inspección debe ser del mismo cliente y no estar vinculada a otro trabajo.
+        Para crear el caso ya vinculado se envía work_item_id en POST /inspection.
+      operationId: link_work_item_inspection
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/WorkItemActor"
+                    - type: object
+                      required:
+                      - inspection_id
+                      properties:
+                        inspection_id:
+                          type: integer
+                          example: 45
+                channel:
+                  type: string
+                externalTransactionId:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+  /work-items/{id_work_item}/inspections/{inspection_id}:
+    delete:
+      tags:
+      - Work Items
+      summary: Desvincula una inspección del trabajo
+      operationId: unlink_work_item_inspection
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+        - name: inspection_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - $ref: "#/components/parameters/WorkItemRole"
+        - $ref: "#/components/parameters/WorkItemUser"
+        - $ref: "#/components/parameters/WorkItemUserId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
 components:
   parameters:
     ExternalTransactionIdHeader:
@@ -3023,6 +3537,37 @@ components:
       schema:
         type: string
         example: "TLSG_WEB"
+    WorkItemIdPath:
+      name: id_work_item
+      in: path
+      required: true
+      schema:
+        type: integer
+        example: 1
+    WorkItemRole:
+      name: role
+      in: query
+      required: true
+      description: Rol de la sesión del usuario (tablero de trabajos)
+      schema:
+        type: string
+        example: jefe_tecnico
+    WorkItemUser:
+      name: user
+      in: query
+      required: false
+      description: Usuario (login) de la sesión
+      schema:
+        type: string
+        example: dmales
+    WorkItemUserId:
+      name: user_id
+      in: query
+      required: false
+      description: id_user de la sesión (para ver los trabajos de los que es responsable)
+      schema:
+        type: string
+        format: uuid
   responses:
     ErrorResponse:
       description: Error
@@ -3131,3 +3676,74 @@ components:
         externalTransactionId:
           type: string
           example: fcea920f7412b5da7be0cf42b8c9375
+    WorkItemActor:
+      type: object
+      description: Datos de la sesión del front; con role se deciden visibilidad y permisos
+      required:
+      - role
+      properties:
+        role:
+          type: string
+          example: jefe_tecnico
+        user:
+          nullable: true
+          type: string
+          example: dmales
+        user_id:
+          nullable: true
+          type: string
+          format: uuid
+    WorkItemVersion:
+      type: object
+      properties:
+        version:
+          nullable: true
+          type: integer
+          description: Versión leída; si no coincide responde 409
+          example: 3
+    WorkItemFields:
+      type: object
+      properties:
+        client_id:
+          type: integer
+          example: 7
+        location_id:
+          nullable: true
+          type: integer
+          example: 12
+        title:
+          type: string
+          example: Instalación cámara PTZ P5
+        description:
+          nullable: true
+          type: string
+        assigned_role:
+          nullable: true
+          type: string
+          example: jefe_tecnico
+        assignee_id:
+          nullable: true
+          type: string
+          format: uuid
+        priority:
+          type: string
+          enum: [Baja, Media, Alta, Crítica]
+          example: Media
+        scheduled_date:
+          nullable: true
+          type: string
+          format: date
+        commitment_date:
+          type: string
+          format: date
+          example: "2026-12-15"
+        current_situation:
+          nullable: true
+          type: string
+        next_step:
+          nullable: true
+          type: string
+        next_step_date:
+          nullable: true
+          type: string
+          format: date

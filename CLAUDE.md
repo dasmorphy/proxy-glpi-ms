@@ -51,6 +51,10 @@ Capas: **swagger.yaml → controller → use case → repository → modelos SQL
   `operationId` que es el nombre del método en esa `MethodView`. Agregar un
   endpoint = path en `swagger.yaml` + método en `GlpiProxyView` con el mismo nombre.
   Base path: `/rest/proxy-glpi-api/v1.0`.
+- **Tablero de trabajos** (`/work-items`): dominio aparte con su propio controller
+  (`controllers/work_item_controller.WorkItemView`, `x-openapi-router-controller` de
+  esos paths), `WorkItemUseCase` y `WorkItemRepository`. Ver sección 9 de
+  `docs/logica-negocio.md`.
 - **Dos dominios en un mismo controller**:
   - Proxy GLPI (`/glpi-by-pass`, `/generate-document-glpi`): `ProxyUseCase`
     reenvía a `API_GLPI/<endpoint>` (el query param `endpoint` no se reenvía),

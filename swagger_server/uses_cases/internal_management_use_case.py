@@ -334,6 +334,7 @@ class InternalManagementUseCase:
             "responsible_name": ticket.responsible_name,
             "sales_user": ticket.sales_user,
             "approve_support": bool(ticket.approve_support),
+            "work_item_id": getattr(ticket, "work_item_id", None),
             "created_at": ticket.created_at,
             "updated_at": ticket.updated_at,
             "created_by": ticket.created_by,
