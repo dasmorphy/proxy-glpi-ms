@@ -723,6 +723,25 @@ revisar la proforma". Lo mismo ocurre si el registro pasa a Comercial por
 No aparece en `pending_commercial` (exige no tener gestión comercial): se ve en
 `/register-commercial` como Pendiente.
 
+### Notificaciones
+
+Se publican en RabbitMQ (`work.callbacks.notification`, canal `TLSG_WEB`) después
+del commit; si RabbitMQ falla solo se loguea y la operación no se revierte.
+
+- `RETURNED_TO_TECHNICAL` (al devolver): responsable de la inspección
+  (`responsible_id`) y jefe técnico (`TECHNICAL_BOSS_USER_ID`).
+- `RETURNED_TECHNICAL_APPROVED` (cuando `_resume_returned_commercial` pasa la
+  gestión de 9 a 7, es decir, al volver a Comercial por cualquiera de las tres
+  vías de arriba): quien lo devolvió y el jefe comercial
+  (`COMMERCIAL_BOSS_USER_ID`). Quien lo devolvió es el `created_by` (username) de
+  la última fila Comercial → Técnica con `reason` de `history_area_ticket`,
+  convertido a `public.users.id_user`; si no se encuentra, solo se avisa al jefe
+  comercial. Guardar la corrección (`Devuelto` → `Pendiente aprobación`) no
+  notifica.
+
+Variables de ambas: `username` (quien hizo la acción) e `inspection_code`; `data`
+lleva `inspection_id`.
+
 ### Impacto de los cambios del técnico en los materiales
 
 Como la gestión no está aprobada, no hay proyecto, entregas ni facturas. Los

@@ -39,6 +39,7 @@ from swagger_server.models.db.inspection_technical_assignments import (
 )
 from swagger_server.resources.databases.postgresql import PostgreSQLClient
 from swagger_server.repository.work_item_repository import WorkItemRepository
+from swagger_server.service.rabbitMQ import RabbitMQClient
 from swagger_server.utils.inspection_documents import (
     clean_files,
     document_mimetype,
@@ -58,6 +59,10 @@ class InternalManagementRepository:
     TECHNICAL_STATUS_PENDING_APPROVAL = "Pendiente aprobación"
     TECHNICAL_STATUS_RETURNED = "Devuelto"
     INSPECTION_STATUS_RETURNED_TECHNICAL = "Devuelto a Técnica"
+    # Destinatarios fijos de las notificaciones de devolución (public.users.id_user)
+    TECHNICAL_BOSS_USER_ID = "bce2f555-e458-4022-9a69-968e5dddf6bd"
+    COMMERCIAL_BOSS_USER_ID = "3dc549f0-76d3-4e8a-8093-9c458679900e"
+    NOTIFICATION_ROUTING_KEY = "work.callbacks.notification"
     FOLLOWUP_TYPE_PENDING = "Pendiente"
     FOLLOWUP_TYPE_REGISTERED = "Registrado"
     INSPECTION_TYPE = "Inspección"
@@ -76,6 +81,7 @@ class InternalManagementRepository:
     def __init__(self):
         self.db_telearseg = PostgreSQLClient("TELEARSEG")
         self.db_zentinel = PostgreSQLClient("ZENTINEL")
+        self.rabbitMQ = RabbitMQClient()
 
     @staticmethod
     def generate_code_technical(management_id):
@@ -739,11 +745,14 @@ class InternalManagementRepository:
                         created_by=body.get('user')
                     )
                     session.add(new_history_area)
-                    self._resume_returned_commercial(
-                        session, inspection.id_inspection, body.get('user')
+                    notification = self._resume_returned_commercial(
+                        session, inspection, body.get('user')
                     )
+                else:
+                    notification = None
 
                 session.commit()
+                self._send_notification(notification, internal, external)
             except Exception as exception:
                 session.rollback()
                 self._raise_database_error(
@@ -1647,6 +1656,7 @@ class InternalManagementRepository:
                         session, management, body.get("materials") or [], body.get("user")
                     )
 
+                notification = None
                 if body.get("status") == 'Listo para cotizar':
                     ticket.management_area = "Comercial"
                     ticket.next_area = "Financiero"
@@ -1659,8 +1669,8 @@ class InternalManagementRepository:
                     )
 
                     session.add(new_history_area)
-                    self._resume_returned_commercial(
-                        session, ticket.id_inspection, body.get('user')
+                    notification = self._resume_returned_commercial(
+                        session, ticket, body.get('user')
                     )
 
 
@@ -1668,6 +1678,7 @@ class InternalManagementRepository:
                     session, ticket.id_inspection, files, saved_paths
                 )
                 session.commit()
+                self._send_notification(notification, internal, external)
             except Exception as exception:
                 session.rollback()
                 remove_documents(saved_paths)
@@ -1968,10 +1979,11 @@ class InternalManagementRepository:
                     )
                     session.add(new_history_area)
 
-                self._resume_returned_commercial(
-                    session, inspection.id_inspection, body.get("user")
+                notification = self._resume_returned_commercial(
+                    session, inspection, body.get("user")
                 )
                 session.commit()
+                self._send_notification(notification, internal, external)
             except Exception as exception:
                 session.rollback()
                 self._raise_database_error(
@@ -2367,6 +2379,18 @@ class InternalManagementRepository:
                     created_by=user,
                 ))
                 session.commit()
+
+                self._send_notification(
+                    self._notification(
+                        "RETURNED_TO_TECHNICAL",
+                        inspection,
+                        user,
+                        [inspection.responsible_id, self.TECHNICAL_BOSS_USER_ID],
+                    ),
+                    internal,
+                    external,
+                )
+
                 return {
                     "inspection_id": inspection.id_inspection,
                     "management_area": inspection.management_area,
@@ -2427,20 +2451,22 @@ class InternalManagementRepository:
                 400,
             )
 
-    def _resume_returned_commercial(self, session, inspection_id, user):
+    def _resume_returned_commercial(self, session, inspection, user):
         """Al volver a aprobar Técnica, la gestión comercial congelada pasa a
-        Pendiente para que Comercial revise la proforma."""
+        Pendiente para que Comercial revise la proforma. Devuelve la notificación
+        para quien lo devolvió y el jefe comercial (None si no estaba devuelto);
+        el llamador la envía después del commit."""
         management = self._get_latest_management(
             session,
             CommercialTicketManagement,
-            inspection_id,
+            inspection.id_inspection,
             CommercialTicketManagement.id_management_commercial,
         )
         if (
             management is None
             or management.status_id != self.COMMERCIAL_STATUS_RETURNED_TECHNICAL
         ):
-            return
+            return None
         management.status_id = self.COMMERCIAL_STATUS_PENDING
         management.updated_by = user
         session.add(CommercialFollowup(
@@ -2448,6 +2474,68 @@ class InternalManagementRepository:
             observations="Aprobado nuevamente por Técnica; revisar la proforma",
             created_by=user,
         ))
+
+        # Quien lo devolvió: última devolución Comercial -> Técnica (con motivo)
+        returned_by = session.execute(
+            select(HistoryAreaTicket.created_by)
+            .where(
+                HistoryAreaTicket.ticket_id == inspection.id_inspection,
+                HistoryAreaTicket.previous_area == "Comercial",
+                HistoryAreaTicket.current_area == "Técnica",
+                HistoryAreaTicket.reason.isnot(None),
+            )
+            .order_by(HistoryAreaTicket.id_history.desc())
+        ).scalars().first()
+        return self._notification(
+            "RETURNED_TECHNICAL_APPROVED",
+            inspection,
+            user,
+            [self._find_user_id(session, returned_by), self.COMMERCIAL_BOSS_USER_ID],
+        )
+
+    @staticmethod
+    def _find_user_id(session, username):
+        """id_user de public.users para un username (los created_by guardan el user)."""
+        if not username:
+            return None
+        return session.execute(
+            select(Users.id_user).where(Users.user == username)
+        ).scalars().first()
+
+    @staticmethod
+    def _notification(notification_type, inspection, user, user_ids):
+        """Cuerpo de la notificación; quita destinatarios vacíos y repetidos."""
+        return {
+            "data": {"inspection_id": inspection.id_inspection},
+            "notification_type": notification_type,
+            "user_ids": list(dict.fromkeys(
+                str(user_id) for user_id in user_ids if user_id
+            )),
+            "variables": {"username": user, "inspection_code": inspection.code},
+        }
+
+    def _send_notification(self, notification, internal, external):
+        """Publica la notificación. Se llama después del commit: si RabbitMQ
+        falla solo se loguea, el cambio ya está guardado."""
+        if not notification or not notification["user_ids"]:
+            return
+        try:
+            self.rabbitMQ.send_event(
+                routing_key=self.NOTIFICATION_ROUTING_KEY,
+                body={
+                    "channel": "TLSG_WEB",
+                    "data": notification,
+                    "externalTransactionId": external,
+                },
+            )
+        except Exception as exception:
+            logger.error(
+                'Error al enviar la notificación {}: {}',
+                notification["notification_type"],
+                str(exception),
+                internal=internal,
+                external=external,
+            )
 
     def new_followup_commercial(self, body, internal, external):
         with self.db_telearseg.session_factory() as session:

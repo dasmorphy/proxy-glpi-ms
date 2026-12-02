@@ -16,6 +16,9 @@ from swagger_server.models.db.sale_quotation import SaleQuotation
 from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
 from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.technical_ticket_management import TechnicalTicketManagement
+from swagger_server.repository.internal_management_repository import (
+    InternalManagementRepository,
+)
 from swagger_server.test.test_return_to_commercial import sqlite_repository
 from swagger_server.uses_cases.internal_management_use_case import (
     InternalManagementUseCase,
@@ -27,6 +30,8 @@ RETURNED = 9
 class TestReturnToTechnical(unittest.TestCase):
     def setUp(self):
         self.repository = sqlite_repository()
+        # public.users no existe en SQLite
+        self.repository._find_user_id = lambda session, username: None
         with self.session() as session:
             session.add_all([
                 InspectionTechnical(id_inspection=45, code="INS-45",
@@ -186,6 +191,60 @@ class TestReturnToTechnical(unittest.TestCase):
                              (inspection.management_area, inspection.status))
             self.assertEqual(7, session.get(CommercialTicketManagement, 9).status_id)
             self.assertEqual(2, len(session.execute(select(CommercialFollowup)).all()))
+
+    def sent_notifications(self):
+        return [
+            call.kwargs["body"]["data"]
+            for call in self.repository.rabbitMQ.send_event.call_args_list
+        ]
+
+    def test_reapproval_notifies_returner_and_commercial_boss(self):
+        self.repository._find_user_id = lambda session, username: (
+            "11111111-1111-1111-1111-111111111111" if username == "dmales" else None
+        )
+        self.return_it()
+        self.repository.update_ticket_technical(
+            {"inspection_id": 45, "user": "tecnico", "description": "Corregido"},
+            None, None,
+        )
+        # Corregir no lo devuelve a Comercial: solo la notificación de la devolución
+        self.assertEqual(["RETURNED_TO_TECHNICAL"],
+                         [n["notification_type"] for n in self.sent_notifications()])
+
+        self.repository.approve_technical_inspection(
+            {"id_inspection": 45, "user": "jefe"}, None, "ext-1"
+        )
+        notification = self.sent_notifications()[-1]
+        self.assertEqual("RETURNED_TECHNICAL_APPROVED", notification["notification_type"])
+        self.assertEqual(
+            ["11111111-1111-1111-1111-111111111111",
+             InternalManagementRepository.COMMERCIAL_BOSS_USER_ID],
+            notification["user_ids"],
+        )
+        self.assertEqual({"username": "jefe", "inspection_code": "INS-45"},
+                         notification["variables"])
+        self.assertEqual("ext-1", self.repository.rabbitMQ.send_event
+                         .call_args.kwargs["body"]["externalTransactionId"])
+
+    def test_normal_approval_and_rabbit_failure_do_not_break_flow(self):
+        self.return_it()
+        self.repository.rabbitMQ.send_event.side_effect = ConnectionError("down")
+        # Sin el usuario que devolvió, se avisa igual al jefe comercial
+        self.repository.approve_technical_inspection(
+            {"id_inspection": 45, "user": "jefe"}, None, None
+        )
+        notification = self.repository.rabbitMQ.send_event.call_args.kwargs["body"]["data"]
+        self.assertEqual([InternalManagementRepository.COMMERCIAL_BOSS_USER_ID],
+                         notification["user_ids"])
+        with self.session() as session:
+            self.assertEqual(7, session.get(CommercialTicketManagement, 9).status_id)
+
+        # Una aprobación sin devolución previa no notifica
+        self.repository.rabbitMQ.send_event.reset_mock()
+        self.repository.approve_technical_inspection(
+            {"id_inspection": 45, "user": "jefe"}, None, None
+        )
+        self.repository.rabbitMQ.send_event.assert_not_called()
 
     def test_removed_technical_product_unlinks_quotation_line(self):
         self.return_it()

@@ -47,6 +47,7 @@ def sqlite_repository():
     Base.metadata.create_all(engine, tables=TABLES + EXTRA_TABLES)
     repository = InternalManagementRepository.__new__(InternalManagementRepository)
     repository.db_telearseg = SimpleNamespace(session_factory=sessionmaker(engine))
+    repository.rabbitMQ = MagicMock()
     return repository
 
 

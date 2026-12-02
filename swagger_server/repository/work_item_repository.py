@@ -332,10 +332,10 @@ class WorkItemRepository:
                                 "work_item_id": id_work_item
                             },
                             "notification_type": "NEW_TASK_ASSIGNED",
-                                "user_ids": [str(data["assignee_id"])] if data.get("assignee_id") else [],                            
-                                "variables": {
-                                    "username": actor.get("user"),
-                                }
+                            "user_ids": [str(data["assignee_id"])] if data.get("assignee_id") else [],                            
+                            "variables": {
+                                "username": actor.get("user"),
+                            }
                         },
                         "externalTransactionId": external
                     }
