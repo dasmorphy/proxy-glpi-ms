@@ -1235,7 +1235,7 @@ class InternalManagementRepository:
                     stmt = stmt.where(and_(*conditions))
 
                 rows = session.execute(
-                    stmt.order_by(CommercialTicketManagement.created_at.desc())
+                    stmt.order_by(CommercialTicketManagement.updated_at.desc())
                 ).all()
 
                 quotations = self._get_sale_quotations(
@@ -3113,7 +3113,7 @@ class InternalManagementRepository:
                 seller = None
                 if seller_user:
                     seller = session.execute(
-                        select(Users.user, Users.attributes).where(
+                        select(Users.user, Users.email, Users.attributes).where(
                             Users.user == seller_user
                         )
                     ).first()

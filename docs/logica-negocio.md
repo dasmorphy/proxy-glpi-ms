@@ -795,6 +795,10 @@ Los tres salen de `InternalManagementUseCase._build_sale_quotation_document`:
   `public.users` del asesor asignado a la inspección (`inspection_technical.sales_user`);
   si no hay asesor asignado, del usuario que creó la proforma (`sale_quotation.created_by`).
   Sin `fullname`, se muestra el login.
+- Contacto del header del PDF/Word: teléfono = `attributes.cell_phone` y correo =
+  `email` del mismo usuario de `public.users`. Si falta (o está vacío) alguno, se usa
+  el de la empresa (`COMPANY_PHONE` / `COMPANY_EMAIL` en `utils/proforma_pdf.py`,
+  función `contact_lines`). La dirección es siempre la de la empresa.
 - Ítem del catálogo: modelo y descripción se toman de `technical_equipment`.
 - Materiales varios: modelo `M/V` por defecto y descripción armada con sus
   componentes (`sale_additional_materials`).

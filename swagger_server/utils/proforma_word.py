@@ -10,12 +10,10 @@ from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
 from swagger_server.utils.proforma_pdf import (
-    COMPANY_ADDRESS,
-    COMPANY_EMAIL,
-    COMPANY_PHONE,
     ITEM_COLUMNS,
     SELLER_ROLE,
     _payment_lines,
+    contact_lines,
     format_date,
     format_money,
     format_quantity,
@@ -188,7 +186,7 @@ def _header(document, data):
     # Separador blanco entre el asesor y los datos de contacto
     _set(_set(contact._tc.get_or_add_tcPr(), "w:tcBorders"), "w:left",
          val="single", sz=6, space=0, color=WHITE)
-    for index, line in enumerate((COMPANY_PHONE, COMPANY_EMAIL, COMPANY_ADDRESS)):
+    for index, line in enumerate(contact_lines(data)):
         paragraph = _paragraph(contact, first=index == 0)
         paragraph.paragraph_format.space_after = Pt(3)
         _run(paragraph, line, 5.6, color=WHITE)

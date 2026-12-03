@@ -9,6 +9,10 @@ from swagger_server.uses_cases.internal_management_use_case import (
     sale_quotation_file_name,
 )
 from swagger_server.utils.proforma_pdf import (
+    COMPANY_ADDRESS,
+    COMPANY_EMAIL,
+    COMPANY_PHONE,
+    contact_lines,
     format_money,
     format_quantity,
     generate_proforma_pdf,
@@ -124,6 +128,33 @@ class TestSaleQuotationPdf(unittest.TestCase):
         self.assertEqual("asesor1", seller_user(quotation, SimpleNamespace(sales_user="asesor1")))
         self.assertEqual("jefe", seller_user(quotation, SimpleNamespace(sales_user=None)))
         self.assertEqual("jefe", seller_user(quotation, None))
+
+    def test_contact_comes_from_seller(self):
+        seller = SimpleNamespace(
+            user="obarba", email=" obarba@telearseg.net ",
+            attributes={"fullname": "Odalis Barba", "cell_phone": "0991234567"},
+        )
+        data, _ = self._generate(seller)
+        self.assertEqual(("0991234567", "obarba@telearseg.net"),
+                         (data["seller_phone"], data["seller_email"]))
+        self.assertEqual(("0991234567", "obarba@telearseg.net", COMPANY_ADDRESS),
+                         contact_lines(data))
+
+    def test_missing_seller_contact_uses_company_values(self):
+        # Sin celular y correo vacío
+        seller = SimpleNamespace(user="obarba", email="  ",
+                                 attributes={"fullname": "Odalis Barba"})
+        data, _ = self._generate(seller)
+        self.assertEqual((COMPANY_PHONE, COMPANY_EMAIL, COMPANY_ADDRESS), contact_lines(data))
+        # Solo celular
+        seller.attributes["cell_phone"] = "0991234567"
+        data, _ = self._generate(seller)
+        self.assertEqual(("0991234567", COMPANY_EMAIL), contact_lines(data)[:2])
+        # Sin asesor en public.users
+        data, _ = self._generate(None)
+        self.assertEqual((COMPANY_PHONE, COMPANY_EMAIL), contact_lines(data)[:2])
+        content = generate_proforma_pdf(data)
+        self.assertTrue(content.startswith(b"%PDF"))
 
     def test_generates_pdf_bytes(self):
         seller = SimpleNamespace(user="obarba", attributes={"fullname": "Odalis Barba"})

@@ -39,6 +39,16 @@ COMPANY_EMAIL = "ventas@telearseg.net"
 COMPANY_ADDRESS = "Urdesa, Av Las Aguas 1111 entre Jiguas y Laureles"
 SELLER_ROLE = "Asesor Comercial"
 
+
+def contact_lines(data):
+    """Teléfono y correo del asesor (seller_phone / seller_email); el que falte
+    se reemplaza por el de la empresa. La dirección es siempre la de la empresa."""
+    return (
+        data.get("seller_phone") or COMPANY_PHONE,
+        data.get("seller_email") or COMPANY_EMAIL,
+        COMPANY_ADDRESS,
+    )
+
 BLUE = colors.HexColor("#0B3CC1")
 BLUE_DARK = colors.HexColor("#082A8C")
 BLUE_LIGHT = colors.HexColor("#1F63F0")
@@ -179,7 +189,7 @@ def _draw_header(canv, data):
     canv.setLineWidth(0.6)
     canv.line(separator_x, HEADER_TOP - 52, separator_x, HEADER_TOP - 12)
     canv.setFont("Helvetica", 5.6)
-    for index, line in enumerate((COMPANY_PHONE, COMPANY_EMAIL, COMPANY_ADDRESS)):
+    for index, line in enumerate(contact_lines(data)):
         canv.drawString(separator_x + 8, HEADER_TOP - 20 - index * 12, line)
 
     canv.setFillColor(BLUE_TITLE)

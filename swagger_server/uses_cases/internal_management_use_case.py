@@ -609,6 +609,11 @@ class InternalManagementUseCase:
             })
 
         seller_attributes = (seller.attributes if seller else None) or {}
+
+        def seller_contact(value):
+            # Vacío -> None: el documento usa el teléfono / correo de la empresa
+            return str(value).strip() or None if value else None
+
         return quotation, {
             "quote_number": quotation.quote_number,
             "date": quotation.created_at,
@@ -623,6 +628,9 @@ class InternalManagementUseCase:
                 or quotation.created_by
                 or ""
             ),
+            # Contacto del asesor (public.users.email / attributes.cell_phone)
+            "seller_phone": seller_contact(seller_attributes.get("cell_phone")),
+            "seller_email": seller_contact(getattr(seller, "email", None)),
             "items": document_items,
             "subtotal": quotation.subtotal,
             "iva_rate": getattr(quotation, "iva_rate", None),
