@@ -307,5 +307,69 @@ class TestInspectionDocumentsController(unittest.TestCase):
         self.assertEqual(400, response.status_code)
 
 
+    def _delete(self, document_path, folder):
+        with mock.patch(
+            "swagger_server.utils.inspection_documents.get_documents_folder",
+            return_value=folder,
+        ), mock.patch(
+            "swagger_server.repository.internal_management_repository."
+            "InternalManagementRepository.delete_inspection_document",
+            return_value=document_path,
+        ) as repository_delete:
+            response = self.client.delete(
+                "/rest/proxy-glpi-api/v1.0/inspection-documents/1",
+                headers={"externalTransactionId": "ext-1", "channel": "TLSG_WEB"},
+            )
+        return response, repository_delete
+
+    def test_delete_removes_record_and_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "inspection-documents")
+            document = self._stored_document(folder)
+
+            response, repository_delete = self._delete(document.document_path, folder)
+
+            self.assertEqual(200, response.status_code, response.get_json())
+            self.assertTrue(response.get_json()["data"]["file_deleted"])
+            self.assertFalse(os.path.exists(document.document_path))
+            self.assertEqual(1, repository_delete.call_args.args[0])
+
+    def test_delete_with_missing_file_still_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "inspection-documents")
+            os.makedirs(folder)
+
+            response, _ = self._delete(os.path.join(folder, "no-existe.pdf"), folder)
+
+            self.assertEqual(200, response.status_code, response.get_json())
+            self.assertFalse(response.get_json()["data"]["file_deleted"])
+
+    def test_delete_does_not_remove_files_outside_documents_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "inspection-documents")
+            os.makedirs(folder)
+            outside = os.path.join(tmp, "secreto.txt")
+            with open(outside, "w") as file:
+                file.write("no se borra")
+
+            response, _ = self._delete(outside, folder)
+
+            self.assertEqual(200, response.status_code, response.get_json())
+            self.assertTrue(os.path.exists(outside))
+
+    def test_delete_unknown_document_returns_404(self):
+        with mock.patch(
+            "swagger_server.repository.internal_management_repository."
+            "InternalManagementRepository.delete_inspection_document",
+            side_effect=CustomAPIException("Documento no encontrado", 404),
+        ):
+            response = self.client.delete(
+                "/rest/proxy-glpi-api/v1.0/inspection-documents/99",
+                headers={"externalTransactionId": "ext-1", "channel": "TLSG_WEB"},
+            )
+
+        self.assertEqual(404, response.status_code)
+
+
 if __name__ == "__main__":
     unittest.main()

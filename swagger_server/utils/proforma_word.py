@@ -1,4 +1,5 @@
 import os
+import re
 from io import BytesIO
 
 from docx import Document
@@ -120,8 +121,26 @@ def _paragraph(cell, align=WD_ALIGN_PARAGRAPH.LEFT, first=True):
     return paragraph
 
 
+_LINE_BREAKS = re.compile(r"\r\n|[\r\x0b\x0c\x85  ]")
+# Caracteres que XML 1.0 no admite (lxml los rechaza): controles salvo \t y \n,
+# sustitutos UTF-16 sueltos y U+FFFE/U+FFFF
+_INVALID_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
+
+
+def _clean(text):
+    """Texto apto para el XML del .docx: los textos copiados de Excel/Word suelen
+    traer saltos \\r o \\x0b y otros caracteres de control."""
+    if text is None:
+        return ""
+    return _INVALID_XML.sub("", _LINE_BREAKS.sub("\n", str(text)))
+
+
+def _lines(text):
+    return _clean(text).split("\n")
+
+
 def _run(paragraph, text, size, bold=False, italic=False, color=None):
-    run = paragraph.add_run("" if text is None else str(text))
+    run = paragraph.add_run(_clean(text))
     run.font.name = FONT
     run.font.size = Pt(size)
     run.font.bold = bold
@@ -134,7 +153,7 @@ def _run(paragraph, text, size, bold=False, italic=False, color=None):
 def _write(cell, text, size, align=WD_ALIGN_PARAGRAPH.LEFT, **style):
     """Texto en la celda; los saltos de línea se mantienen."""
     paragraph = _paragraph(cell, align)
-    for index, line in enumerate(str(text or "").split("\n")):
+    for index, line in enumerate(_lines(text)):
         run = _run(paragraph, line, size, **style)
         if index:
             run._r.addprevious(_break_run())
@@ -227,7 +246,7 @@ def _description(cell, item):
     if label:
         _run(paragraph, f"{label}: ", 7, bold=True)
         color = BLUE_TEXT
-    for index, line in enumerate(str(item.get("description") or "").split("\n")):
+    for index, line in enumerate(_lines(item.get("description"))):
         run = _run(paragraph, line, 7, color=color)
         if index:
             run._r.addprevious(_break_run())
@@ -348,7 +367,7 @@ def generate_proforma_word(data):
     normal.paragraph_format.space_after = Pt(0)
 
     properties = document.core_properties
-    properties.title = f"Cotización {data.get('quote_number') or ''}".strip()
+    properties.title = _clean(f"Cotización {data.get('quote_number') or ''}").strip()
     properties.author = "TeleArseg"
 
     _header(document, data)

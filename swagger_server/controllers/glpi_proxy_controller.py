@@ -588,6 +588,47 @@ class GlpiProxyView(MethodView):
         except Exception as ex:
             return CustomAPIException.check_exception(ex, function_name, internal_process)
 
+    def delete_inspection_document(self, id_document, **kwargs):
+        """Elimina un documento de inspección (registro en BD y archivo en disco)."""
+        internal_process = (None, None)
+        function_name = "delete_inspection_document"
+        response = {}
+        try:
+            start_time = default_timer()
+            internal_transaction_id = str(generate_internal_transaction_id())
+            external_transaction_id = request.headers.get('externalTransactionId')
+            internal_process = (internal_transaction_id, external_transaction_id)
+            response["internal_transaction_id"] = internal_transaction_id
+            response["external_transaction_id"] = external_transaction_id
+            logger.info(
+                f"start request: {function_name}, channel: {request.headers.get('channel')}, "
+                f"id_document: {id_document}",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            file_deleted = self.internal_management_use_case.delete_inspection_document(
+                id_document,
+                internal_transaction_id,
+                external_transaction_id,
+            )
+            response["error_code"] = 0
+            response["message"] = "Documento eliminado correctamente"
+            response["data"] = {"id_document": id_document, "file_deleted": file_deleted}
+            logger.info(
+                f"Fin de la transacción, procesada en : {default_timer() - start_time} milisegundos",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            status_code = 200
+        except Exception as ex:
+            response, status_code = CustomAPIException.check_exception(
+                ex,
+                function_name,
+                internal_process,
+            )
+
+        return response, status_code
+
     def download_sale_quotation_pdf(self, id_quote, inline=False, **kwargs):
         """Genera el PDF de la proforma; con inline=true se muestra en el navegador."""
         internal_process = (None, None)

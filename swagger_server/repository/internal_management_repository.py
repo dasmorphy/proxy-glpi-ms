@@ -3079,6 +3079,37 @@ class InternalManagementRepository:
                     external,
                 )
 
+    def delete_inspection_document(self, id_document, internal, external):
+        """Elimina el registro de inspection_documents y retorna su document_path
+        para que el archivo se borre del disco después del commit."""
+        with self.db_telearseg.session_factory() as session:
+            try:
+                document = session.execute(
+                    select(InspectionDocuments).where(
+                        InspectionDocuments.id_document == id_document
+                    )
+                ).scalar_one_or_none()
+
+                if document is None:
+                    raise CustomAPIException("Documento no encontrado", 404)
+
+                document_path = document.document_path
+                session.execute(
+                    delete(InspectionDocuments).where(
+                        InspectionDocuments.id_document == id_document
+                    )
+                )
+                session.commit()
+                return document_path
+            except Exception as exception:
+                session.rollback()
+                self._raise_database_error(
+                    exception,
+                    "Error al eliminar el documento de la base de datos",
+                    internal,
+                    external,
+                )
+
     @staticmethod
     def _quotation_seller_user(quotation, inspection):
         """Usuario del asesor de la proforma: sales_user de la inspección o created_by."""

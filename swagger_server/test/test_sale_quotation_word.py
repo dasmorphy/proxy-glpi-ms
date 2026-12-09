@@ -60,6 +60,19 @@ class TestSaleQuotationWord(unittest.TestCase):
         self.assertEqual(texts(totals)[2], ["Total", "$", "12.094,06"])
         self.assertIn("DETALLES DEL PAGO:", texts(payment)[0][0])
 
+    def test_control_characters_are_removed(self):
+        # Textos pegados desde Excel/Word traen \r, \x0b (salto de Word) o \x00
+        data, _ = self._data()
+        data["client"] = "CLIENTE\x00 S.A.\x07"
+        data["items"][0]["model"] = "MODELO\x1f"
+        data["items"][0]["description"] = "LINEA 1\r\nLINEA 2\x0bLINEA 3\rLINEA 4"
+        document = Document(BytesIO(generate_proforma_word(data)))
+        _, info, items, _, _ = document.tables
+        self.assertEqual(info.rows[2].cells[1].text, "CLIENTE S.A.")
+        first = items.rows[2].cells
+        self.assertEqual(first[1].text, "MODELO")
+        self.assertEqual(first[2].text, "LINEA 1\nLINEA 2\nLINEA 3\nLINEA 4")
+
 
 if __name__ == "__main__":
     unittest.main()

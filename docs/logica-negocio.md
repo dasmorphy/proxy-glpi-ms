@@ -312,6 +312,16 @@ ticket.
   (`/editar-registro-tecnico/:inspection_id/:id_management_technical`) y se
   agregan a las que ya tiene.
 
+### Eliminación
+
+`DELETE /inspection-documents/{id_document}` borra el registro de
+`inspection_documents` (404 si no existe) y, después del commit, su archivo
+del disco. La ruta se valida con `resolve_document_path` (solo dentro de
+`INSPECTION_DOCUMENTS_PATH` o `FIELD_RECORD_IMAGES_PATH`). Si el archivo ya no
+existe o no se puede borrar, solo se registra un warning: la respuesta es 200
+con `data.file_deleted = false`. En la web se elimina desde la sección
+Documentos del detalle (`ticket-detail-sidebar`), con modal de confirmación.
+
 ### Front (pw-tickets)
 
 `glpi.service.ts`: `save*` y `updateTicket*` envían `buildMultipart(data, files)`.

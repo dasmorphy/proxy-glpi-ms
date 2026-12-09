@@ -1,7 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime
+import os
 import re
 import uuid
+
+from loguru import logger
 
 from swagger_server.exception.custom_error_exception import CustomAPIException
 from swagger_server.models.db.inspection_technical import InspectionTechnical
@@ -210,6 +213,43 @@ class InternalManagementUseCase:
             name,
             document.type_document or document_mimetype(name),
         )
+
+    def delete_inspection_document(self, id_document, internal, external):
+        """Elimina el documento de la BD y luego su archivo del disco.
+
+        El archivo se borra después del commit: si no existe o no se puede borrar
+        solo se registra un warning (el registro ya no se muestra en el detalle).
+        Retorna True si el archivo se eliminó del disco.
+        """
+        document_path = self.internal_management_repository.delete_inspection_document(
+            id_document,
+            internal,
+            external,
+        )
+        try:
+            full_path = resolve_document_path(document_path)
+        except CustomAPIException:
+            logger.warning(
+                "Documento {} eliminado de la BD; su archivo no existe en el servidor: {}",
+                id_document,
+                document_path,
+                internal=internal,
+                external=external,
+            )
+            return False
+        try:
+            os.remove(full_path)
+        except OSError as exception:
+            logger.warning(
+                "Documento {} eliminado de la BD; no se pudo borrar el archivo {}: {}",
+                id_document,
+                full_path,
+                str(exception),
+                internal=internal,
+                external=external,
+            )
+            return False
+        return True
 
 
     def post_ticket_commercial(self, body, internal, external, files=None):
