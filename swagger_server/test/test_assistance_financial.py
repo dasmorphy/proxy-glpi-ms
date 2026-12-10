@@ -38,17 +38,20 @@ DISCOUNT_DISABLED = unittest.skip("Descuento de asistencias desactivado temporal
 
 def quotation(camera_quantity=4):
     """Cámara del catálogo, producto nuevo, mano de obra y materiales varios
-    con un conector y otra cámara (la cámara se valida por la suma: 4 + 1)."""
+    con un conector y otra cámara (la cámara se valida por la suma: 4 + 1).
+    Todas las líneas con precio: sin él no se puede aprobar."""
     return {
         "subtotal": 100, "total": 112,
         "items": [
-            {"item": 1, "material_id": 100, "quantity": camera_quantity, "total": 40},
+            {"item": 1, "material_id": 100, "quantity": camera_quantity, "base_price": 10,
+             "total": 40},
             {"item": 2, "material_id": None, "is_new": True, "description": "Soporte personalizado",
              "model": "SP-1", "quantity": 3, "base_price": 10, "total": 30},
-            {"item": 3, "is_labor": True, "description": "Instalación", "quantity": 1, "total": 20},
+            {"item": 3, "is_labor": True, "description": "Instalación", "quantity": 1,
+             "base_price": 20, "total": 20},
             {"item": 4, "is_bundle": True, "quantity": 1, "total": 22, "components": [
-                {"material_id": 200, "quantity": 20, "total": 20},
-                {"material_id": 100, "quantity": 1, "total": 2},
+                {"material_id": 200, "quantity": 20, "base_price": 1, "total": 20},
+                {"material_id": 100, "quantity": 1, "base_price": 2, "total": 2},
             ]},
         ],
     }
@@ -243,7 +246,8 @@ class TestAssistanceGoesToFinancial(unittest.TestCase):
 
     def test_proforma_without_materials_creates_no_delivery(self):
         self.approve({"items": [
-            {"item": 1, "is_labor": True, "description": "Visita", "quantity": 1, "total": 20},
+            {"item": 1, "is_labor": True, "description": "Visita", "quantity": 1,
+             "base_price": 20, "total": 20},
         ]})
 
         self.assertEqual([], self.deliveries())

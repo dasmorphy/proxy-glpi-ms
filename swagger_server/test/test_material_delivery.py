@@ -20,6 +20,7 @@ from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
 from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.task_technical_assignments import TaskTechnicalAssignment
 from swagger_server.models.db.technical_equipment import TechnicalEquipment
+from swagger_server.models.db.technical_material_change import TechnicalMaterialChange
 from swagger_server.models.db.technical_ticket_management import TechnicalTicketManagement
 from swagger_server.repository.internal_management_repository import (
     InternalManagementRepository,
@@ -42,6 +43,7 @@ TABLES = [
     PendingMaterial.__table__,
     MaterialDeliveryHistory.__table__,
     MaterialDeliveryDetail.__table__,
+    TechnicalMaterialChange.__table__,
 ]
 
 

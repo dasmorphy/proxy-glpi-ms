@@ -2043,11 +2043,11 @@ paths:
     post:
       tags:
       - Tickets Management
-      summary: Devuelve a Técnica un registro que está en Comercial
+      summary: Devuelve a Técnico un registro que está en Comercial
       description: >-
         El registro técnico queda en estado Devuelto para corregirlo y la
-        gestión comercial en "Devuelto a Técnica" (no editable) hasta que
-        Técnica lo vuelva a aprobar. Se rechaza si la gestión comercial está
+        gestión comercial en "Devuelto a Técnico" (no editable) hasta que
+        Técnico lo vuelva a aprobar. Se rechaza si la gestión comercial está
         aprobada, si hay proyecto, materiales entregados o gestiones
         financieras, o si el registro está finalizado. La gestión comercial,
         la proforma y sus pendientes se conservan.
@@ -2722,6 +2722,57 @@ paths:
                 $ref: "#/components/schemas/ResponseError"
         "503":
           description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseError"
+      x-openapi-router-controller: swagger_server.controllers.glpi_proxy_controller.GlpiProxyView
+  /technical-material-changes/{id_inspection}:
+    get:
+      tags:
+      - Tickets Management
+      summary: Cambios del técnico en los materiales de un registro con proforma
+      description: >-
+        Devuelve, del más reciente al más antiguo, los cambios que hizo el
+        técnico en los materiales del registro técnico mientras estaba devuelto
+        a Técnica (action Agregado, Modificado o Eliminado, con la descripción y
+        la cantidad antes y después). `applied` indica si ya pasó a la proforma,
+        lo que ocurre al volver a aprobar el registro técnico.
+      operationId: get_technical_material_changes
+      parameters:
+        - name: id_inspection
+          in: path
+          required: true
+          schema:
+            type: integer
+            example: 212
+        - name: externalTransactionId
+          in: header
+          required: true
+          schema:
+            type: string
+            example: "fcea920f7412b5da7be0cf42b8c93759"
+        - name: channel
+          in: header
+          required: true
+          schema:
+            type: string
+            example: "TLSG_WEB"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "404":
+          description: Inspección no encontrada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseError"
+        "500":
+          description: Internal server error
           content:
             application/json:
               schema:

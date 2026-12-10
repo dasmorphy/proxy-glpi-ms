@@ -23,6 +23,7 @@ from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.tech_record_image import TechRecordImage
 from swagger_server.models.db.technical_record import TechnicalRecord
 from swagger_server.models.db.technical_ticket_management import TechnicalTicketManagement
+from swagger_server.models.db.sale_quotation import SaleQuotation
 from swagger_server.repository.internal_management_repository import (
     InternalManagementRepository,
 )
@@ -44,6 +45,8 @@ TABLES = [
     InspectionTechnicalAssignment.__table__,
     TechnicalRecord.__table__,
     TechRecordImage.__table__,
+    # _save_technical_materials busca la proforma para registrar los cambios
+    SaleQuotation.__table__,
 ]
 
 # public.users no existe en SQLite: _find_users se reemplaza con estos usuarios

@@ -106,7 +106,9 @@ Función: `_save_technical_materials` (la usan `post_ticket_technical` y
 
 Función: `save_sale_quotation`.
 
-- Los ítems y los componentes pueden enviar `material_tech_ticket_id`.
+- Los ítems y los componentes pueden enviar `material_tech_ticket_id`, sean
+  productos nuevos o del catálogo: es el material del técnico del que proviene la
+  línea y con él se aplican los cambios del técnico (sección 6).
   `_validate_quotation_technical_materials` valida que pertenezca a la misma
   inspección y que no se repita en la proforma; si no, error 400.
 - Un componente de materiales varios sin `material_id` debe ser un producto
@@ -121,6 +123,12 @@ Función: `save_sale_quotation`.
 
 Función: `_generate_pending_materials(session, quote_id, user)`. Es
 **idempotente**.
+
+Antes, al pasar la gestión a Aprobada (`POST` con `status_id = 5`, o `PUT`
+que la cambia a 5), `_ensure_quotation_priced` rechaza con 400 una proforma con
+líneas sin precio (`base_price` NULL; ítems que no son materiales varios y
+componentes), nombrándolas: el total y la factura quedarían por debajo de lo
+real. Un `PUT` sobre una gestión que ya estaba Aprobada no se valida.
 
 Se procesan las líneas nuevas de la proforma con `material_id IS NULL`: los
 ítems con `is_new = True` (sin mano de obra) y los componentes de materiales
@@ -212,17 +220,14 @@ los pendientes del técnico pueden no tener una. Devuelve `origin` (`Técnico` o
   materiales varios). Así, si se quitó el ítem o se edita una proforma guardada,
   se puede volver a vincular al pendiente del técnico en lugar de crear un
   "Producto nuevo" suelto que al aprobar generaría otro pendiente.
-- `register-ticket-commercial`, al editar una proforma guardada
-  (`mergeTechnicalMaterials`): agrega como líneas los materiales del técnico
-  creados **después del último guardado de la proforma**
-  (`created_at` de `/inspection-materials` > `sale_quotation.updated_at` de
-  `GET /register-commercial`) que no están en ella. Los del catálogo se agregan
-  con sus precios y los nuevos con `material_tech_ticket_id` y sin precio. Se
-  identifican por `material_tech_ticket_id` (nuevos) o `material_id` (catálogo,
-  como ítem o en materiales varios). Los anteriores al guardado no se agregan,
-  porque Comercial pudo excluirlos a propósito. Además, avisa sin tocar la
-  proforma cuando el técnico quitó un producto nuevo o cuando la cantidad
-  difiere (catálogo: solo si hay una única línea de ese producto).
+- `register-ticket-commercial`: también conserva y envía `material_tech_ticket_id`
+  en las líneas del catálogo que vienen del técnico (al armar la proforma desde
+  `/inspection-materials` y al editar una guardada); si Comercial cambia el
+  producto de la línea, se quita. Ya no agrega al editar los materiales que el
+  técnico registró después (`mergeTechnicalMaterials` se eliminó): el backend los
+  pasa a la proforma al volver a aprobar el registro técnico (sección 6). Al
+  editar muestra "Cambios del registro técnico" (`GET
+  /technical-material-changes/{id_inspection}`).
 - `components/modals/pending-product-dialog`: diálogo reutilizable para crear el
   producto o, con "Usar producto existente", vincularlo a uno del catálogo
   (`tech-materials` del servicio técnico). Las opciones del catálogo se ordenan
@@ -699,10 +704,28 @@ aprobar.
 - Gestión comercial → `status_id = 9` (`Devuelto a Técnica`, migración al final de
   `scripts.sql`).
 - Inspección → `status = 'Devuelto a Técnica'`, `management_area = 'Técnica'`,
-  `next_area = 'Comercial'`.
+  `next_area = 'Comercial'`. Si es Asistencia, además `approve_support = false`:
+  vuelve a la sección "por aprobar" (`pending_approve_support=true`) y admite
+  registros de campo; al re-aprobarla `approve_technical_inspection` lo pone en
+  `true` otra vez (caso AST-2026-0212, que quedaba invisible en Técnica).
 - `history_area_ticket`: Comercial → Técnica, con el motivo en `reason` (columna
   agregada al final de `scripts.sql`; `NULL` en los avances normales).
 - `commercial_followup` con `"Devuelto a Técnica: <motivo>"`.
+- Si hay proforma, `_copy_quotation_lines_to_technical` pasa sus materiales al
+  registro técnico para que Técnica los vea al editar: cada ítem que no es mano de
+  obra ni materiales varios, y cada componente de materiales varios, queda
+  vinculado (`material_tech_ticket_id`) a un material de la gestión técnica. Si ya
+  lo estaba se usa ese; si no, el material del técnico sin línea con el mismo
+  `material_id`, o con el mismo nombre si es producto nuevo (`other` = descripción
+  de la línea, sin importar mayúsculas ni espacios; proformas armadas con el merge
+  anterior del front, que no guardaba el vínculo), o uno nuevo (lo que agregó
+  Comercial; producto nuevo → `other` = descripción de la línea). El material toma
+  la cantidad de la línea. El pendiente de un producto nuevo de Comercial
+  (proforma aprobada antes) se vincula al material para no duplicarse. No se
+  registra en `technical_material_change`. Los materiales del técnico que no quedan
+  en la proforma (Comercial los quitó) se eliminan del registro técnico, con
+  `_release_technical_pendings`: su pendiente se borra si no tiene proforma ni está
+  `Creado`; si no, solo se desvincula.
 
 `status_id = 9` solo lo pone este endpoint: `POST`/`PUT /register-commercial`
 con `status_id = 9` responden 400 (`_ensure_not_returned_status`). Puesto desde el
@@ -754,27 +777,70 @@ lleva `inspection_id`.
 
 ### Impacto de los cambios del técnico en los materiales
 
-Como la gestión no está aprobada, no hay proyecto, entregas ni facturas. Los
-pendientes siguen las reglas de la sección 1:
+Como la gestión no está aprobada, no hay proyecto, entregas ni facturas. Técnica y
+Comercial pueden cambiar los materiales y las cantidades; Comercial no edita
+mientras el registro está devuelto.
 
-- Producto del catálogo agregado o editado: la proforma no cambia hasta que
-  Comercial la edite. Al editarla, el front agrega los materiales nuevos del
-  técnico y avisa las cantidades distintas (sección 1, Front).
-- Producto nuevo agregado: crea un pendiente `Pendiente` sin proforma. Al editar,
-  el front lo agrega a la proforma; si Comercial lo quita antes de guardar, pasa a
-  `Eliminado de proforma`.
-- Producto nuevo editado: el pendiente (sin `quote_id` y no `Creado`) toma los
-  cambios. La línea de la proforma conserva los datos anteriores hasta que se edite.
-- Producto nuevo quitado, o cambiado por uno del catálogo: la línea de la proforma
-  pierde `material_tech_ticket_id` y el pendiente se elimina, salvo que ya esté
-  `Creado`; en ese caso solo se desvincula y el stock ingresado no se revierte.
-  **Riesgo:** si Comercial aprueba sin editar la proforma, la línea suelta genera un
-  pendiente nuevo. Por eso la gestión vuelve a Pendiente con un seguimiento que pide
-  revisar la proforma.
+**Registro** (`_save_technical_materials`, solo en la gestión técnica, no en los
+registros de campo, y solo si la inspección ya tiene proforma): cada guardado del
+técnico deja una fila en `technical_material_change` (DDL al final de
+`scripts.sql`) por material `Agregado`, `Modificado` (cambió el producto o la
+cantidad) o `Eliminado`, con producto y cantidad antes/después. Guardar sin
+cambios no registra nada. Del eliminado se guarda su línea de la proforma
+(`quotation_item_id` / `additional_material_id`), porque
+`_release_technical_pendings` borra su vínculo. La proforma no cambia todavía. Se
+consultan con `GET /technical-material-changes/{id_inspection}` (`applied` indica
+si ya pasaron a la proforma).
+
+**Aplicación** (`_apply_technical_material_changes`, desde
+`_resume_returned_commercial`, es decir, por cualquiera de las tres vías de nueva
+aprobación). Por material, con el resultado neto de sus cambios pendientes:
+
+- Agregado (y todavía presente): línea nueva al final, **aparte** aunque la
+  proforma ya tenga ese producto. Catálogo: precios de `technical_equipment` con la
+  fórmula de la sección 7 (PVP = costo / (1 − margen)). Producto nuevo:
+  `is_new`, descripción del técnico y sin precio. Agregado y quitado antes de
+  aprobar: nada.
+- Eliminado: se borra su línea (o el componente de materiales varios); los
+  pendientes vinculados a ella quedan sin proforma y, si estaban `Pendiente`,
+  pasan a `Eliminado de proforma`. Un material ya `Creado` en bodega se puede
+  quitar: el producto queda en el catálogo.
+- Modificado: su línea toma la cantidad y, si cambió, el producto (catálogo →
+  precios del catálogo; producto nuevo → sin precio). Si el producto no cambió se
+  conservan los precios de Comercial. La línea se busca por
+  `material_tech_ticket_id`; en proformas armadas antes de ese vínculo, por la
+  primera línea sin vínculo del mismo `material_id` (anterior al cambio), y
+  queda vinculada. Si Comercial la había quitado, se agrega de nuevo.
+- Toda línea agregada o modificada queda con `checked_item = false`; en
+  materiales varios, el ítem del grupo, que se recalcula como en el front
+  (cantidad 1, suma de cantidad × precio) y se elimina si se queda sin
+  componentes.
+- Se renumeran las líneas y se recalculan subtotal, IVA (`iva_rate` de la
+  proforma, 0.15 si no tiene) y total; las líneas sin precio suman 0. La gestión
+  comercial toma el total en `quoted_amount`.
+- `_sync_quotation_pendings` con los materiales del técnico que quedaron en la
+  proforma (los productos nuevos agregados quedan `Pendiente`).
+- Un seguimiento comercial por cada cambio registrado ("Tecnico agregó …",
+  "Tecnico cambió la cantidad de … de 2 a 3", "Tecnico cambió … por …",
+  "Tecnico quitó …"), con `created_by` del técnico, y los cambios quedan con
+  `applied_at` / `applied_by`.
+
+Las líneas sin precio se ven vacías en el PDF, Word y Excel. Comercial no puede
+aprobar hasta ponerles precio (sección 1.3).
+
+Los pendientes de productos nuevos siguen las reglas de la sección 1: el editado
+(sin `quote_id` y no `Creado`) toma los cambios; el quitado o cambiado por uno del
+catálogo se elimina, salvo que ya esté `Creado` (solo se desvincula y el stock
+ingresado no se revierte).
+
+**Casos devueltos antes de este cambio** (p. ej. AST-2026-0212): no tienen filas en
+`technical_material_change`; sus materiales nuevos se pasan a la proforma a mano
+o editando la proforma.
 
 ### Tests
 
-`swagger_server/test/test_return_to_technical.py`.
+`swagger_server/test/test_return_to_technical.py`,
+`swagger_server/test/test_technical_material_sync.py`.
 
 ## 7. Documentos de la proforma (PDF / Word / Excel)
 

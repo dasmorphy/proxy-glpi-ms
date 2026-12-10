@@ -95,6 +95,25 @@ class TestReturnToTechnical(unittest.TestCase):
             self.assertIsNotNone(session.get(SaleQuotationItem, 50))
             self.assertIsNotNone(session.get(PendingMaterial, 1))
 
+    def test_returned_assistance_is_pending_approval_again(self):
+        # AST-2026-0212: aprobada, devuelta a Técnica y no salía en "por aprobar"
+        self.update(InspectionTechnical, 45, type="Asistencia", approve_support=True)
+        self.return_it()
+        with self.session() as session:
+            self.assertFalse(session.get(InspectionTechnical, 45).approve_support)
+
+        self.repository.approve_technical_inspection(
+            {"id_inspection": 45, "user": "dmales"}, None, None
+        )
+        with self.session() as session:
+            self.assertTrue(session.get(InspectionTechnical, 45).approve_support)
+
+    def test_returned_inspection_keeps_approve_support(self):
+        self.update(InspectionTechnical, 45, approve_support=None)
+        self.return_it()
+        with self.session() as session:
+            self.assertIsNone(session.get(InspectionTechnical, 45).approve_support)
+
     def test_rejected_commercial_can_be_returned(self):
         self.update(CommercialTicketManagement, 9, status_id=6)
         self.assertEqual("Técnica", self.return_it()["management_area"])
@@ -190,7 +209,8 @@ class TestReturnToTechnical(unittest.TestCase):
             self.assertEqual(("Comercial", "Listo para cotizar"),
                              (inspection.management_area, inspection.status))
             self.assertEqual(7, session.get(CommercialTicketManagement, 9).status_id)
-            self.assertEqual(2, len(session.execute(select(CommercialFollowup)).all()))
+            # Devolución, nueva aprobación y el cambio de cantidad del técnico
+            self.assertEqual(3, len(session.execute(select(CommercialFollowup)).all()))
 
     def sent_notifications(self):
         return [

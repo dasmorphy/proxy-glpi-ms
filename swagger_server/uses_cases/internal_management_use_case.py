@@ -699,6 +699,31 @@ class InternalManagementUseCase:
         content = generate_proforma_excel(data)
         return content, sale_quotation_file_name(quotation, data["project"], "xlsx")
 
+    def get_technical_material_changes(self, id_inspection, internal, external):
+        rows = self.internal_management_repository.get_technical_material_changes(
+            id_inspection, internal, external
+        )
+        return [
+            {
+                "id_change": change.id_change,
+                "inspection_id": change.inspection_id,
+                "material_tech_ticket_id": change.material_tech_ticket_id,
+                "action": change.action,
+                "previous_material_id": change.previous_material_id,
+                "previous_description": change.previous_description,
+                "previous_quantity": change.previous_quantity,
+                "material_id": change.material_id,
+                "description": change.description,
+                "quantity": change.quantity,
+                "applied": change.applied_at is not None,
+                "applied_at": change.applied_at,
+                "applied_by": change.applied_by,
+                "created_at": change.created_at,
+                "created_by": change.created_by,
+            }
+            for change in rows
+        ]
+
     def get_history_area(self, id_inspection: int, internal, external) -> None:
         rows = self.internal_management_repository.get_history_area(id_inspection, internal, external)
 

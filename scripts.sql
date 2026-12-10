@@ -1410,3 +1410,53 @@ ALTER TABLE internal_management.inspection_technical
 
 CREATE INDEX IF NOT EXISTS inspection_technical_work_item_idx
     ON internal_management.inspection_technical (work_item_id);
+
+-- Cambios del técnico en los materiales de un registro con proforma (devuelto a
+-- Técnica). Se aplican a la proforma al volver a aprobar el registro técnico
+-- (docs/logica-negocio.md, sección 6).
+CREATE SEQUENCE IF NOT EXISTS internal_management.technical_material_change_id_seq
+    INCREMENT 1
+    START 1
+    MINVALUE 1
+    MAXVALUE 2147483647
+    CACHE 1;
+
+ALTER SEQUENCE internal_management.technical_material_change_id_seq
+    OWNER TO telearseg;
+
+CREATE TABLE IF NOT EXISTS internal_management.technical_material_change
+(
+    id_change integer NOT NULL DEFAULT nextval('internal_management.technical_material_change_id_seq'::regclass),
+    inspection_id integer NOT NULL,
+    -- Sin FK: el material puede eliminarse (action = 'Eliminado')
+    material_tech_ticket_id integer NOT NULL,
+    -- Agregado, Modificado, Eliminado
+    action text NOT NULL,
+    previous_material_id integer,
+    previous_description text,
+    previous_quantity integer,
+    material_id integer,
+    description text,
+    quantity integer,
+    -- Línea de la proforma del material eliminado (su vínculo se borra al eliminarlo)
+    quotation_item_id integer,
+    additional_material_id integer,
+    applied_at timestamp without time zone,
+    applied_by text,
+    created_at timestamp without time zone DEFAULT now(),
+    created_by text,
+    CONSTRAINT technical_material_change_pkey PRIMARY KEY (id_change),
+    CONSTRAINT technical_material_change_inspection_fkey FOREIGN KEY (inspection_id)
+        REFERENCES internal_management.inspection_technical (id_inspection) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE NO ACTION
+);
+
+ALTER SEQUENCE internal_management.technical_material_change_id_seq
+    OWNED BY internal_management.technical_material_change.id_change;
+
+ALTER TABLE IF EXISTS internal_management.technical_material_change
+    OWNER to telearseg;
+
+CREATE INDEX IF NOT EXISTS technical_material_change_inspection_idx
+    ON internal_management.technical_material_change (inspection_id, id_change);

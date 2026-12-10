@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import uuid
 
 from loguru import logger
@@ -30,6 +30,7 @@ from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.task_technical_assignments import TaskTechnicalAssignment
 from swagger_server.models.db.tech_staff_record import TechStaffRecord
 from swagger_server.models.db.technical_equipment import TechnicalEquipment
+from swagger_server.models.db.technical_material_change import TechnicalMaterialChange
 from swagger_server.models.db.technical_record import TechnicalRecord
 from swagger_server.models.db.technical_ticket_management import TechnicalTicketManagement
 from swagger_server.models.db.users import Users
@@ -240,9 +241,9 @@ class InternalManagementRepository:
                     # Solo los productos nuevos traen modelo y descripción
                     model=self._optional_text(component.get('model')) if is_new else None,
                     description=self._optional_text(component.get('description')) if is_new else None,
-                    material_tech_ticket_id=(
-                        component.get('material_tech_ticket_id') if is_new else None
-                    ),
+                    # Material del técnico del que proviene (producto nuevo o del
+                    # catálogo): ubica la línea al aplicar los cambios del técnico
+                    material_tech_ticket_id=component.get('material_tech_ticket_id'),
                     base_price=component.get('base_price'),
                     profit_margin=component.get('profit_margin'),
                     profit_margin_dollar=component.get('profit_margin_dollar'),
@@ -1085,6 +1086,11 @@ class InternalManagementRepository:
                         body.get('user'),
                         body.get('sales_code')
                     )
+                if new_register.status_id == self.COMMERCIAL_STATUS_APPROVED:
+                    self._ensure_quotation_priced(
+                        session, ticket.id_inspection, sale_quotation
+                    )
+                if sale_quotation is not None:
                     if new_register.status_id == self.COMMERCIAL_STATUS_APPROVED:
                         self._generate_pending_materials(
                             session, sale_quotation.id_quote, body.get('user')
@@ -1281,6 +1287,25 @@ class InternalManagementRepository:
                 self._raise_database_error(
                     exception,
                     "Error al obtener los materiales de la inspección",
+                    internal,
+                    external,
+                )
+
+    def get_technical_material_changes(self, inspection_id, internal, external):
+        """Cambios del técnico en los materiales de un registro con proforma,
+        del más reciente al más antiguo."""
+        with self.db_telearseg.session_factory() as session:
+            try:
+                self._get_inspection(session, inspection_id)
+                return session.execute(
+                    select(TechnicalMaterialChange)
+                    .where(TechnicalMaterialChange.inspection_id == inspection_id)
+                    .order_by(TechnicalMaterialChange.id_change.desc())
+                ).scalars().all()
+            except Exception as exception:
+                self._raise_database_error(
+                    exception,
+                    "Error al obtener los cambios de materiales del técnico",
                     internal,
                     external,
                 )
@@ -1762,6 +1787,7 @@ class InternalManagementRepository:
                     body.get('status_id') == self.COMMERCIAL_STATUS_APPROVED
                     and ticket.management_area == 'Comercial'
                 )
+                previous_status_id = management.status_id
 
                 # Aprobada, perdida, etc. ya no se edita: la proforma aprobada alimenta a bodega
                 # if management.status_id != self.COMMERCIAL_STATUS_PENDING:
@@ -1801,6 +1827,14 @@ class InternalManagementRepository:
                         body['sale_quotation'],
                         body.get('user'),
                         body.get('sales_code')
+                    )
+
+                if (
+                    management.status_id == self.COMMERCIAL_STATUS_APPROVED
+                    and previous_status_id != self.COMMERCIAL_STATUS_APPROVED
+                ):
+                    self._ensure_quotation_priced(
+                        session, ticket.id_inspection, sale_quotation
                     )
 
                 if management.status_id == self.COMMERCIAL_STATUS_APPROVED:
@@ -2357,6 +2391,9 @@ class InternalManagementRepository:
                 self._ensure_returnable(session, inspection.id_inspection, "Técnica")
 
                 user = data.get("user")
+                quotation = self._get_latest_quotation(session, inspection.id_inspection)
+                if quotation is not None:
+                    self._copy_quotation_lines_to_technical(session, technical, quotation)
                 technical.status = self.TECHNICAL_STATUS_RETURNED
                 technical.updated_by = user
                 management.status_id = self.COMMERCIAL_STATUS_RETURNED_TECHNICAL
@@ -2364,6 +2401,10 @@ class InternalManagementRepository:
                 inspection.status = self.INSPECTION_STATUS_RETURNED_TECHNICAL
                 inspection.management_area = "Técnica"
                 inspection.next_area = "Comercial"
+                if inspection.type == self.ASSISTANCE_TYPE:
+                    # Vuelve a "por aprobar": se re-aprueba con su registro técnico
+                    # (approve_technical_inspection lo pone de nuevo en true)
+                    inspection.approve_support = False
                 inspection.updated_by = user
                 inspection.updated_at = datetime.now()
                 session.add(HistoryAreaTicket(
@@ -2375,7 +2416,7 @@ class InternalManagementRepository:
                 ))
                 session.add(CommercialFollowup(
                     management_commercial_id=management.id_management_commercial,
-                    observations=f"Devuelto a Técnica: {data['reason']}",
+                    observations=f"Devuelto a Tecnico: {data['reason']}",
                     created_by=user,
                 ))
                 session.commit()
@@ -2407,13 +2448,136 @@ class InternalManagementRepository:
                 )
 
     @classmethod
+    def _copy_quotation_lines_to_technical(cls, session, technical, quotation):
+        """Al devolver a Técnica, el registro técnico muestra los materiales de
+        la proforma: cada línea de material (ítem o componente de materiales
+        varios, no mano de obra) queda vinculada a un material del técnico. Las
+        que no tienen vínculo se vinculan al material del técnico sin línea con
+        el mismo producto, o con el mismo nombre si es un producto nuevo
+        (proformas anteriores al vínculo), o a uno nuevo que se
+        crea (productos que agregó Comercial). El material toma la cantidad de
+        la línea. Así un cambio del técnico sobre esa línea se aplica a ella al
+        volver a aprobar. Los materiales del técnico que no quedan en la
+        proforma (Comercial los quitó) se eliminan del registro técnico
+        (sección 6 de docs/logica-negocio.md)."""
+        items = session.execute(
+            select(SaleQuotationItem)
+            .where(
+                SaleQuotationItem.sale_quote_id == quotation.id_quote,
+                SaleQuotationItem.is_labor.isnot(True),
+                SaleQuotationItem.is_bundle.isnot(True),
+            )
+            .order_by(SaleQuotationItem.item_number, SaleQuotationItem.id_item)
+        ).scalars().all()
+        components = session.execute(
+            select(SaleAdditionalMaterials)
+            .join(
+                SaleQuotationItem,
+                SaleQuotationItem.id_item == SaleAdditionalMaterials.quotation_item_id,
+            )
+            .where(SaleAdditionalMaterials.sale_quote_id == quotation.id_quote)
+            .order_by(
+                SaleQuotationItem.item_number,
+                SaleQuotationItem.id_item,
+                SaleAdditionalMaterials.id_extra,
+            )
+        ).scalars().all()
+        lines = items + components
+
+        materials = {
+            material.id_material: material
+            for material in session.execute(
+                select(MaterialTechTicket)
+                .where(MaterialTechTicket.tech_ticket == technical.id_management_technical)
+                .order_by(MaterialTechTicket.id_material)
+            ).scalars().all()
+        }
+        linked = {
+            line.material_tech_ticket_id
+            for line in lines
+            if line.material_tech_ticket_id in materials
+        }
+        free = [
+            material for material in materials.values()
+            if material.id_material not in linked
+        ]
+
+        def name_key(value):
+            return " ".join(str(value).split()).casefold() if value else None
+
+        def matches(candidate, line):
+            if line.material_id is not None:
+                return candidate.material_id == line.material_id
+            # Producto nuevo sin vínculo (copiado por el merge anterior del front):
+            # mismo nombre que el producto nuevo del técnico
+            if candidate.material_id is not None:
+                return False
+            description = name_key(line.description)
+            return description is not None and description in {
+                name_key(candidate.other),
+                name_key(" - ".join(
+                    part for part in (candidate.other, candidate.material_description) if part
+                )),
+            }
+
+        used = set()
+        for line in lines:
+            material = materials.get(line.material_tech_ticket_id)
+            if material is None:
+                material = next(
+                    (candidate for candidate in free if matches(candidate, line)),
+                    None,
+                )
+                if material is not None:
+                    free.remove(material)
+            if material is None:
+                material = MaterialTechTicket(
+                    tech_ticket=technical.id_management_technical,
+                    material_id=line.material_id,
+                    # Producto nuevo: el nombre va en "other", como en el formulario técnico
+                    other=None if line.material_id is not None else line.description,
+                )
+                session.add(material)
+                session.flush()
+            line.material_tech_ticket_id = material.id_material
+            if line.quantity is not None:
+                material.quantity = int(line.quantity)
+
+            # El pendiente de un producto nuevo de Comercial (proforma aprobada
+            # antes) sigue al material del técnico en lugar de duplicarse
+            column = (
+                PendingMaterial.additional_material_id
+                if isinstance(line, SaleAdditionalMaterials)
+                else PendingMaterial.quotation_item_id
+            )
+            line_id = line.id_extra if isinstance(line, SaleAdditionalMaterials) else line.id_item
+            for pending in session.execute(
+                select(PendingMaterial).where(column == line_id)
+            ).scalars().all():
+                if pending.material_tech_ticket_id is None:
+                    pending.material_tech_ticket_id = material.id_material
+            used.add(material.id_material)
+
+        removed = [
+            material for material_id, material in materials.items()
+            if material_id not in used
+        ]
+        if removed:
+            cls._release_technical_pendings(
+                session, [material.id_material for material in removed]
+            )
+            for material in removed:
+                session.delete(material)
+        session.flush()
+
+    @classmethod
     def _ensure_not_returned_status(cls, body):
-        """"Devuelto a Técnica" (9) solo lo pone return_to_technical: puesto a mano
+        """"Devuelto a Técnico" (9) solo lo pone return_to_technical: puesto a mano
         desde el formulario comercial deja el registro técnico Aprobado y la
         inspección en su área, y no aparece en Técnica (caso INS-2026-0079)."""
         if body.get('status_id') == cls.COMMERCIAL_STATUS_RETURNED_TECHNICAL:
             raise CustomAPIException(
-                "Para devolver el registro a Técnica use la opción Devolver a Técnica",
+                "Para devolver el registro a Técnico use la opción Devolver a Técnico",
                 400,
             )
 
@@ -2474,6 +2638,8 @@ class InternalManagementRepository:
             observations="Aprobado nuevamente por Técnica; revisar la proforma",
             created_by=user,
         ))
+        # Los cambios del técnico en los materiales pasan a la proforma
+        self._apply_technical_material_changes(session, inspection, management, user)
 
         # Quien lo devolvió: última devolución Comercial -> Técnica (con motivo)
         returned_by = session.execute(
@@ -3795,20 +3961,54 @@ class InternalManagementRepository:
             ).scalars().all()
         }
 
+        # Con proforma (registro devuelto a Técnica) se registra cada cambio para
+        # aplicarlo a la proforma al volver a aprobar (sección 6)
+        quotation = (
+            None
+            if management.is_field_record
+            else self._get_latest_quotation(session, management.inspection_id)
+        )
+        changes = []
+
         saved = []
         for data in materials:
             record = current.pop(data.get("id_material"), None)
+            previous = None
             if record is None:
                 record = MaterialTechTicket(tech_ticket=management.id_management_technical)
                 session.add(record)
+            else:
+                previous = self._technical_material_state(session, record)
             record.material_id = data.get("material_id")
             record.material_description = data.get("material_description")
             record.other = data.get("other")
             record.quantity = data.get("quantity")
             saved.append(record)
+            if quotation is not None:
+                current_state = self._technical_material_state(session, record)
+                if previous is None:
+                    changes.append((record, TechnicalMaterialChange.ACTION_ADDED, None, current_state))
+                elif previous != current_state:
+                    changes.append((record, TechnicalMaterialChange.ACTION_MODIFIED, previous, current_state))
 
         # Los que no llegaron en la lista fueron quitados por el técnico
         removed = list(current.values())
+        removed_changes = []
+        if quotation is not None:
+            for material in removed:
+                # La línea se guarda ahora: _release_technical_pendings borra su vínculo
+                item, component = self._quotation_line_for_material(
+                    session, quotation.id_quote, material.id_material, material.material_id
+                )
+                removed_changes.append(TechnicalMaterialChange(
+                    inspection_id=management.inspection_id,
+                    material_tech_ticket_id=material.id_material,
+                    action=TechnicalMaterialChange.ACTION_REMOVED,
+                    **self._change_state("previous_", self._technical_material_state(session, material)),
+                    quotation_item_id=item.id_item if item is not None else None,
+                    additional_material_id=component.id_extra if component is not None else None,
+                    created_by=user,
+                ))
         if removed:
             self._release_technical_pendings(
                 session, [material.id_material for material in removed]
@@ -3817,7 +4017,451 @@ class InternalManagementRepository:
                 session.delete(material)
 
         session.flush()
+        for record, action, previous, current_state in changes:
+            session.add(TechnicalMaterialChange(
+                inspection_id=management.inspection_id,
+                material_tech_ticket_id=record.id_material,
+                action=action,
+                **self._change_state("previous_", previous),
+                **self._change_state("", current_state),
+                created_by=user,
+            ))
+        session.add_all(removed_changes)
         self._sync_technical_pendings(session, management.inspection_id, saved, user)
+
+    @staticmethod
+    def _technical_material_state(session, material):
+        """(material_id, nombre, cantidad) de un material del técnico; el nombre
+        es el producto del catálogo o el del producto nuevo."""
+        if material.material_id is not None:
+            name = session.execute(
+                select(TechnicalEquipment.product).where(
+                    TechnicalEquipment.id_equipment == material.material_id
+                )
+            ).scalar_one_or_none()
+        else:
+            name = " - ".join(
+                part for part in (material.other, material.material_description) if part
+            )
+        return material.material_id, name or None, material.quantity
+
+    @staticmethod
+    def _change_state(prefix, state):
+        if state is None:
+            return {}
+        material_id, description, quantity = state
+        return {
+            f"{prefix}material_id": material_id,
+            f"{prefix}description": description,
+            f"{prefix}quantity": quantity,
+        }
+
+    @staticmethod
+    def _quotation_line_for_material(session, quote_id, material_tech_ticket_id, material_id):
+        """Línea de la proforma que corresponde a un material del técnico:
+        (ítem, componente de materiales varios). Primero por su vínculo
+        (material_tech_ticket_id); si no lo tiene (proformas armadas antes del
+        vínculo en productos del catálogo), la primera línea sin vínculo con el
+        mismo producto del catálogo."""
+        item = session.execute(
+            select(SaleQuotationItem).where(
+                SaleQuotationItem.sale_quote_id == quote_id,
+                SaleQuotationItem.material_tech_ticket_id == material_tech_ticket_id,
+            )
+        ).scalars().first()
+        if item is not None:
+            return item, None
+        component = session.execute(
+            select(SaleAdditionalMaterials).where(
+                SaleAdditionalMaterials.sale_quote_id == quote_id,
+                SaleAdditionalMaterials.material_tech_ticket_id == material_tech_ticket_id,
+            )
+        ).scalars().first()
+        if component is not None:
+            return None, component
+        if material_id is None:
+            return None, None
+
+        item = session.execute(
+            select(SaleQuotationItem)
+            .where(
+                SaleQuotationItem.sale_quote_id == quote_id,
+                SaleQuotationItem.material_id == material_id,
+                SaleQuotationItem.material_tech_ticket_id.is_(None),
+                SaleQuotationItem.is_bundle.isnot(True),
+            )
+            .order_by(SaleQuotationItem.item_number, SaleQuotationItem.id_item)
+        ).scalars().first()
+        if item is not None:
+            return item, None
+        component = session.execute(
+            select(SaleAdditionalMaterials)
+            .where(
+                SaleAdditionalMaterials.sale_quote_id == quote_id,
+                SaleAdditionalMaterials.material_id == material_id,
+                SaleAdditionalMaterials.material_tech_ticket_id.is_(None),
+            )
+            .order_by(SaleAdditionalMaterials.id_extra)
+        ).scalars().first()
+        return None, component
+
+    DEFAULT_IVA_RATE = Decimal("0.15")
+    MAX_MARGIN_RATE = Decimal("0.9999")
+
+    @staticmethod
+    def _money(value, places="0.01"):
+        return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
+
+    @classmethod
+    def _catalog_prices(cls, equipment):
+        """Precios de un producto del catálogo como los arma el front
+        (utils/pricing.ts): PVP = costo / (1 - margen); ganancia $ = PVP - costo."""
+        margin = equipment.profit_margin if equipment is not None else None
+        if equipment is None or equipment.base_price is None:
+            return {"base_price": None, "profit_margin": margin, "profit_margin_dollar": None}
+        base = Decimal(str(equipment.base_price))
+        rate = min(max(Decimal(str(margin or 0)), Decimal("0")), cls.MAX_MARGIN_RATE)
+        price = cls._money(base / (1 - rate))
+        return {
+            "base_price": base,
+            "profit_margin": margin,
+            "profit_margin_dollar": price - base,
+        }
+
+    @classmethod
+    def _line_total(cls, line):
+        """cantidad × precio (precio = costo + ganancia $); sin precio, None."""
+        if line.base_price is None:
+            return None
+        price = cls._money(
+            Decimal(str(line.base_price)) + Decimal(str(line.profit_margin_dollar or 0))
+        )
+        return cls._money(Decimal(str(line.quantity or 0)) * price)
+
+    def _apply_technical_material_changes(self, session, inspection, management, user):
+        """Al volver a aprobar Técnica un registro devuelto, aplica a la proforma
+        los cambios del técnico (technical_material_change) y deja un
+        seguimiento comercial por cada uno (docs/logica-negocio.md, sección 6)."""
+        changes = session.execute(
+            select(TechnicalMaterialChange)
+            .where(
+                TechnicalMaterialChange.inspection_id == inspection.id_inspection,
+                TechnicalMaterialChange.applied_at.is_(None),
+            )
+            .order_by(TechnicalMaterialChange.id_change)
+        ).scalars().all()
+        if not changes:
+            return
+
+        quotation = self._get_latest_quotation(session, inspection.id_inspection)
+        if quotation is not None:
+            self._apply_changes_to_quotation(session, inspection, quotation, changes, user)
+            management.quoted_amount = quotation.total
+
+        now = datetime.now()
+        for change in changes:
+            session.add(CommercialFollowup(
+                management_commercial_id=management.id_management_commercial,
+                observations=self._change_followup(change),
+                created_by=change.created_by or user,
+            ))
+            change.applied_at = now
+            change.applied_by = user
+        session.flush()
+
+    def _apply_changes_to_quotation(self, session, inspection, quotation, changes, user):
+        """Resultado neto por material: agregado (y aún presente) → línea nueva
+        aparte; eliminado → se quita su línea; modificado → su línea toma el
+        producto y la cantidad del técnico y queda sin revisar (checked_item)."""
+        materials = {
+            material.id_material: material
+            for material in session.execute(
+                select(MaterialTechTicket)
+                .join(
+                    TechnicalTicketManagement,
+                    TechnicalTicketManagement.id_management_technical
+                    == MaterialTechTicket.tech_ticket,
+                )
+                .where(
+                    TechnicalTicketManagement.inspection_id == inspection.id_inspection,
+                    TechnicalTicketManagement.is_field_record.is_(False),
+                )
+            ).scalars().all()
+        }
+        by_material = {}
+        for change in changes:
+            by_material.setdefault(change.material_tech_ticket_id, []).append(change)
+
+        bundles = set()
+        for material_tech_ticket_id, rows in by_material.items():
+            material = materials.get(material_tech_ticket_id)
+            if any(row.action == TechnicalMaterialChange.ACTION_ADDED for row in rows):
+                if material is not None:
+                    self._add_quotation_line(session, quotation, material, user)
+                continue
+            if material is None:
+                removal = next(
+                    (row for row in reversed(rows)
+                     if row.action == TechnicalMaterialChange.ACTION_REMOVED),
+                    None,
+                )
+                if removal is not None:
+                    self._remove_quotation_line(session, quotation, removal, bundles)
+                continue
+
+            item, component = self._quotation_line_for_material(
+                session, quotation.id_quote, material_tech_ticket_id,
+                rows[0].previous_material_id,
+            )
+            if item is None and component is None:
+                # Comercial la había quitado: el cambio del técnico la vuelve a poner
+                self._add_quotation_line(session, quotation, material, user)
+            elif component is not None:
+                self._update_quotation_line(session, component, material, user)
+                bundles.add(component.quotation_item_id)
+            else:
+                self._update_quotation_line(session, item, material, user)
+                item.checked_item = False
+        session.flush()
+
+        for bundle_id in bundles:
+            self._recalculate_bundle(session, bundle_id, user)
+        self._recalculate_quotation(session, quotation, user)
+
+        technical_ids = set(session.execute(
+            select(SaleQuotationItem.material_tech_ticket_id).where(
+                SaleQuotationItem.sale_quote_id == quotation.id_quote,
+                SaleQuotationItem.material_tech_ticket_id.isnot(None),
+            )
+        ).scalars().all()) | set(session.execute(
+            select(SaleAdditionalMaterials.material_tech_ticket_id).where(
+                SaleAdditionalMaterials.sale_quote_id == quotation.id_quote,
+                SaleAdditionalMaterials.material_tech_ticket_id.isnot(None),
+            )
+        ).scalars().all())
+        self._sync_quotation_pendings(session, inspection.id_inspection, technical_ids)
+
+    def _set_line_product(self, session, line, material):
+        """Producto y precios de la línea según el material del técnico. Si el
+        producto no cambia, se conservan los precios que puso Comercial."""
+        if material.material_id is not None:
+            if line.material_id != material.material_id:
+                equipment = session.get(TechnicalEquipment, material.material_id)
+                for field, value in self._catalog_prices(equipment).items():
+                    setattr(line, field, value)
+                line.material_id = material.material_id
+                line.is_new = False
+                line.model = None
+                line.description = None
+        else:
+            if line.material_id is not None or not line.is_new:
+                line.base_price = None
+                line.profit_margin = None
+                line.profit_margin_dollar = None
+            line.material_id = None
+            line.is_new = True
+            line.description = self._technical_material_state(session, material)[1]
+        line.material_tech_ticket_id = material.id_material
+        line.quantity = material.quantity
+        line.total = self._line_total(line)
+
+    def _add_quotation_line(self, session, quotation, material, user):
+        """Línea nueva al final de la proforma, aparte aunque Comercial ya tenga
+        el mismo producto; queda sin revisar."""
+        last_number = session.execute(
+            select(func.max(SaleQuotationItem.item_number)).where(
+                SaleQuotationItem.sale_quote_id == quotation.id_quote
+            )
+        ).scalar()
+        line = SaleQuotationItem(
+            sale_quote_id=quotation.id_quote,
+            item_number=(last_number or 0) + 1,
+            is_labor=False,
+            is_bundle=False,
+            checked_item=False,
+            created_by=user,
+            updated_by=user,
+        )
+        self._set_line_product(session, line, material)
+        session.add(line)
+        session.flush()
+
+    def _update_quotation_line(self, session, line, material, user):
+        self._set_line_product(session, line, material)
+        line.updated_by = user
+        # Los pendientes vinculados a la línea siguen su cantidad
+        column = (
+            PendingMaterial.additional_material_id
+            if isinstance(line, SaleAdditionalMaterials)
+            else PendingMaterial.quotation_item_id
+        )
+        line_id = line.id_extra if isinstance(line, SaleAdditionalMaterials) else line.id_item
+        session.execute(
+            update(PendingMaterial)
+            .where(column == line_id)
+            .values(quantity=line.quantity)
+        )
+
+    @staticmethod
+    def _unlink_line_pendings(session, column, line_id):
+        """Pendientes de una línea que se elimina: quedan sin proforma y, si
+        seguían Pendiente, pasan a Eliminado de proforma (Creado no cambia)."""
+        pendings = session.execute(
+            select(PendingMaterial).where(column == line_id)
+        ).scalars().all()
+        for pending in pendings:
+            pending.quote_id = None
+            pending.quotation_item_id = None
+            pending.additional_material_id = None
+            if pending.status == PendingMaterial.STATUS_PENDING:
+                pending.status = PendingMaterial.STATUS_REMOVED
+
+    def _remove_quotation_line(self, session, quotation, removal, bundles):
+        if removal.additional_material_id is not None:
+            component = session.get(SaleAdditionalMaterials, removal.additional_material_id)
+            if component is not None and component.sale_quote_id == quotation.id_quote:
+                self._unlink_line_pendings(
+                    session, PendingMaterial.additional_material_id, component.id_extra
+                )
+                bundles.add(component.quotation_item_id)
+                session.delete(component)
+        elif removal.quotation_item_id is not None:
+            item = session.get(SaleQuotationItem, removal.quotation_item_id)
+            if item is not None and item.sale_quote_id == quotation.id_quote:
+                self._unlink_line_pendings(
+                    session, PendingMaterial.quotation_item_id, item.id_item
+                )
+                session.delete(item)
+        session.flush()
+
+    def _recalculate_bundle(self, session, bundle_id, user):
+        """Materiales varios: cantidad 1 y precios = suma de (cantidad × precio)
+        de sus componentes, como buildBundleItem del front. Sin componentes se
+        elimina."""
+        bundle = session.get(SaleQuotationItem, bundle_id)
+        if bundle is None:
+            return
+        components = session.execute(
+            select(SaleAdditionalMaterials).where(
+                SaleAdditionalMaterials.quotation_item_id == bundle_id
+            )
+        ).scalars().all()
+        if not components:
+            self._unlink_line_pendings(session, PendingMaterial.quotation_item_id, bundle_id)
+            session.delete(bundle)
+            session.flush()
+            return
+
+        def total_of(value):
+            return self._money(sum(
+                Decimal(str(component.quantity or 0)) * Decimal(str(value(component) or 0))
+                for component in components
+            ))
+
+        base = total_of(lambda component: component.base_price)
+        margin = total_of(lambda component: component.profit_margin_dollar)
+        price = self._money(sum(Decimal(str(component.total or 0)) for component in components))
+        bundle.quantity = 1
+        bundle.base_price = base
+        bundle.profit_margin_dollar = margin
+        bundle.profit_margin = self._money(margin / price, "0.0001") if price else 0
+        bundle.total = price
+        bundle.checked_item = False
+        bundle.updated_by = user
+
+    def _recalculate_quotation(self, session, quotation, user):
+        """Renumera las líneas y recalcula subtotal, IVA y total (las líneas sin
+        precio suman 0, como en el front)."""
+        items = session.execute(
+            select(SaleQuotationItem)
+            .where(SaleQuotationItem.sale_quote_id == quotation.id_quote)
+            .order_by(SaleQuotationItem.item_number, SaleQuotationItem.id_item)
+        ).scalars().all()
+        for position, item in enumerate(items, start=1):
+            item.item_number = position
+        subtotal = self._money(sum(Decimal(str(item.total or 0)) for item in items))
+        rate = Decimal(str(
+            quotation.iva_rate if quotation.iva_rate is not None else self.DEFAULT_IVA_RATE
+        ))
+        iva = self._money(subtotal * rate)
+        quotation.subtotal = subtotal
+        quotation.iva_rate = rate
+        quotation.iva = iva
+        quotation.total = self._money(subtotal + iva)
+        quotation.updated_by = user
+        quotation.updated_at = datetime.now()
+        session.flush()
+
+    @staticmethod
+    def _change_followup(change):
+        def describe(description, quantity):
+            return f"{description or 'Material'} (cantidad {quantity})"
+
+        if change.action == TechnicalMaterialChange.ACTION_ADDED:
+            return f"Técnico agregó {describe(change.description, change.quantity)}"
+        if change.action == TechnicalMaterialChange.ACTION_REMOVED:
+            return f"Técnico quitó {describe(change.previous_description, change.previous_quantity)}"
+        if (
+            change.previous_material_id != change.material_id
+            or change.previous_description != change.description
+        ):
+            return (
+                f"Técnico cambió {describe(change.previous_description, change.previous_quantity)} "
+                f"por {describe(change.description, change.quantity)}"
+            )
+        return (
+            f"Técnico cambió la cantidad de {change.description or 'Material'} "
+            f"de {change.previous_quantity} a {change.quantity}"
+        )
+
+    @staticmethod
+    def _unpriced_lines(session, quote_id):
+        """Nombres de las líneas sin precio (costo vacío) de la proforma."""
+        names = []
+        items = session.execute(
+            select(SaleQuotationItem, TechnicalEquipment.product)
+            .outerjoin(
+                TechnicalEquipment,
+                TechnicalEquipment.id_equipment == SaleQuotationItem.material_id,
+            )
+            .where(SaleQuotationItem.sale_quote_id == quote_id)
+            .order_by(SaleQuotationItem.item_number)
+        ).all()
+        for item, product in items:
+            if not item.is_bundle and item.base_price is None:
+                names.append(item.description or product or f"Ítem {item.item_number}")
+        components = session.execute(
+            select(SaleAdditionalMaterials, TechnicalEquipment.product)
+            .outerjoin(
+                TechnicalEquipment,
+                TechnicalEquipment.id_equipment == SaleAdditionalMaterials.material_id,
+            )
+            .where(
+                SaleAdditionalMaterials.sale_quote_id == quote_id,
+                SaleAdditionalMaterials.base_price.is_(None),
+            )
+            .order_by(SaleAdditionalMaterials.id_extra)
+        ).all()
+        names.extend(
+            component.description or product or "Material varios"
+            for component, product in components
+        )
+        return names
+
+    def _ensure_quotation_priced(self, session, inspection_id, sale_quotation=None):
+        """No se aprueba una proforma con líneas sin precio: el total y la
+        factura quedarían por debajo de lo real."""
+        sale_quotation = sale_quotation or self._get_latest_quotation(session, inspection_id)
+        if sale_quotation is None:
+            return
+        session.flush()
+        names = self._unpriced_lines(session, sale_quotation.id_quote)
+        if names:
+            raise CustomAPIException(
+                "No se puede aprobar: la proforma tiene productos sin precio: "
+                + ", ".join(names),
+                400,
+            )
 
     @staticmethod
     def _release_technical_pendings(session, material_ids):
