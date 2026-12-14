@@ -1460,3 +1460,45 @@ ALTER TABLE IF EXISTS internal_management.technical_material_change
 
 CREATE INDEX IF NOT EXISTS technical_material_change_inspection_idx
     ON internal_management.technical_material_change (inspection_id, id_change);
+
+------------------------------------------------------------------------------------------------------------------------------
+
+-- Historial de versiones de la proforma: foto del documento (PDF) en cada
+-- guardado con cambios (docs/logica-negocio.md, sección 7).
+CREATE SEQUENCE IF NOT EXISTS internal_management.sale_quotation_version_id_seq
+    INCREMENT 1
+    START 1
+    MINVALUE 1
+    MAXVALUE 2147483647
+    CACHE 1;
+
+ALTER SEQUENCE internal_management.sale_quotation_version_id_seq
+    OWNER TO telearseg;
+
+CREATE TABLE IF NOT EXISTS internal_management.sale_quotation_version
+(
+    id_version integer NOT NULL DEFAULT nextval('internal_management.sale_quotation_version_id_seq'::regclass),
+    quote_id integer NOT NULL,
+    -- 1, 2, 3... por proforma
+    version_number integer NOT NULL,
+    -- Datos con los que se genera el PDF (montos como texto, fechas en ISO)
+    snapshot jsonb NOT NULL,
+    total numeric(15, 2),
+    created_at timestamp without time zone DEFAULT now(),
+    created_by text,
+    CONSTRAINT sale_quotation_version_pkey PRIMARY KEY (id_version),
+    CONSTRAINT sale_quotation_version_quote_number_key UNIQUE (quote_id, version_number),
+    CONSTRAINT sale_quotation_version_quote_fkey FOREIGN KEY (quote_id)
+        REFERENCES internal_management.sale_quotation (id_quote) MATCH SIMPLE
+        ON UPDATE NO ACTION
+        ON DELETE CASCADE
+);
+
+ALTER SEQUENCE internal_management.sale_quotation_version_id_seq
+    OWNED BY internal_management.sale_quotation_version.id_version;
+
+ALTER TABLE IF EXISTS internal_management.sale_quotation_version
+    OWNER to telearseg;
+
+CREATE INDEX IF NOT EXISTS sale_quotation_version_quote_idx
+    ON internal_management.sale_quotation_version (quote_id);

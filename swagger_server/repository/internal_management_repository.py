@@ -26,6 +26,7 @@ from swagger_server.models.db.providers_products import ProvidersProducts
 from swagger_server.models.db.sale_additional_materials import SaleAdditionalMaterials
 from swagger_server.models.db.sale_quotation import SaleQuotation
 from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
+from swagger_server.models.db.sale_quotation_version import SaleQuotationVersion
 from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.task_technical_assignments import TaskTechnicalAssignment
 from swagger_server.models.db.tech_staff_record import TechStaffRecord
@@ -49,6 +50,10 @@ from swagger_server.utils.inspection_documents import (
     save_field_record_image,
     validate_images,
     validate_documents,
+)
+from swagger_server.utils.proforma_document import (
+    build_proforma_document_data,
+    document_to_snapshot,
 )
 
 
@@ -1086,6 +1091,10 @@ class InternalManagementRepository:
                         body.get('user'),
                         body.get('sales_code')
                     )
+                    # Historial: una versión por cada guardado con cambios
+                    self._record_quotation_version(
+                        session, sale_quotation.id_quote, body.get('user')
+                    )
                 if new_register.status_id == self.COMMERCIAL_STATUS_APPROVED:
                     self._ensure_quotation_priced(
                         session, ticket.id_inspection, sale_quotation
@@ -1827,6 +1836,10 @@ class InternalManagementRepository:
                         body['sale_quotation'],
                         body.get('user'),
                         body.get('sales_code')
+                    )
+                    # Historial: una versión por cada guardado con cambios
+                    self._record_quotation_version(
+                        session, sale_quotation.id_quote, body.get('user')
                     )
 
                 if (
@@ -3282,8 +3295,143 @@ class InternalManagementRepository:
         sales_user = getattr(inspection, "sales_user", None) if inspection else None
         return sales_user or quotation.created_by
 
+    @staticmethod
+    def _find_quotation_seller(session, seller_user):
+        """Usuario (public.users) del asesor de la proforma, o None."""
+        if not seller_user:
+            return None
+        return session.execute(
+            select(Users.user, Users.email, Users.attributes).where(
+                Users.user == seller_user
+            )
+        ).first()
+
+    def _load_sale_quotation_document(self, session, id_quote):
+        """Todo lo necesario para generar el documento de una proforma, con la
+        sesión recibida: (quotation, inspection, company, seller, items,
+        components, equipment)."""
+        quotation = session.execute(
+            select(SaleQuotation).where(SaleQuotation.id_quote == id_quote)
+        ).scalar_one_or_none()
+        if quotation is None:
+            raise CustomAPIException("Proforma no encontrada", 404)
+
+        inspection = None
+        if quotation.inspection_id is not None:
+            inspection = self._get_inspection(session, quotation.inspection_id)
+
+        company = None
+        if quotation.client_company is not None:
+            company = session.execute(
+                select(ClientCompany).where(
+                    ClientCompany.id_company == quotation.client_company
+                )
+            ).scalar_one_or_none()
+
+        # Asesor: el asignado a la inspección (sales_user) o, si no hay,
+        # quien creó la proforma (ambos son public.users.user)
+        seller = self._find_quotation_seller(
+            session, self._quotation_seller_user(quotation, inspection)
+        )
+
+        items = session.execute(
+            select(SaleQuotationItem)
+            .where(SaleQuotationItem.sale_quote_id == id_quote)
+            .order_by(SaleQuotationItem.item_number, SaleQuotationItem.id_item)
+        ).scalars().all()
+        components = session.execute(
+            select(SaleAdditionalMaterials)
+            .where(SaleAdditionalMaterials.sale_quote_id == id_quote)
+            .order_by(SaleAdditionalMaterials.id_extra)
+        ).scalars().all()
+
+        material_ids = {
+            record.material_id
+            for record in (*items, *components)
+            if record.material_id is not None
+        }
+        equipment = {}
+        if material_ids:
+            equipment = {
+                record.id_equipment: record
+                for record in session.execute(
+                    select(TechnicalEquipment).where(
+                        TechnicalEquipment.id_equipment.in_(material_ids)
+                    )
+                ).scalars().all()
+            }
+
+        return quotation, inspection, company, seller, items, components, equipment
+
     def get_sale_quotation_document(self, id_quote, internal, external):
         """Retorna todo lo necesario para generar el PDF de una proforma."""
+        with self.db_telearseg.session_factory() as session:
+            try:
+                return self._load_sale_quotation_document(session, id_quote)
+            except Exception as exception:
+                self._raise_database_error(
+                    exception,
+                    "Error al obtener la proforma de la base de datos",
+                    internal,
+                    external,
+                )
+
+    def _record_quotation_version(self, session, quote_id, user):
+        """Guarda una versión de la proforma con los datos de su documento (PDF)
+        si cambió desde la última versión. Va en la transacción del guardado.
+        Retorna la versión creada o None si no hubo cambios."""
+        # Los montos se leen de la BD (redondeados como en el PDF), no los
+        # valores en memoria que llegaron en la petición
+        session.flush()
+        session.expire_all()
+        document = self._load_sale_quotation_document(session, quote_id)
+        quotation = document[0]
+        snapshot = document_to_snapshot(build_proforma_document_data(*document))
+
+        last = session.execute(
+            select(SaleQuotationVersion)
+            .where(SaleQuotationVersion.quote_id == quote_id)
+            .order_by(SaleQuotationVersion.version_number.desc())
+            .limit(1)
+        ).scalars().first()
+        if last is not None and last.snapshot == snapshot:
+            return None
+
+        version = SaleQuotationVersion(
+            quote_id=quote_id,
+            version_number=(last.version_number + 1) if last is not None else 1,
+            snapshot=snapshot,
+            total=quotation.total,
+            created_by=user,
+        )
+        session.add(version)
+        session.flush()
+        return version
+
+    def get_sale_quotation_versions(self, id_quote, internal, external):
+        """Versiones de la proforma, de la más reciente a la más antigua."""
+        with self.db_telearseg.session_factory() as session:
+            try:
+                exists_quote = session.execute(
+                    select(SaleQuotation.id_quote).where(SaleQuotation.id_quote == id_quote)
+                ).first()
+                if exists_quote is None:
+                    raise CustomAPIException("Proforma no encontrada", 404)
+                return session.execute(
+                    select(SaleQuotationVersion)
+                    .where(SaleQuotationVersion.quote_id == id_quote)
+                    .order_by(SaleQuotationVersion.version_number.desc())
+                ).scalars().all()
+            except Exception as exception:
+                self._raise_database_error(
+                    exception,
+                    "Error al obtener el historial de la proforma",
+                    internal,
+                    external,
+                )
+
+    def get_sale_quotation_version(self, id_quote, version_number, internal, external):
+        """Una versión de la proforma con su proforma: (quotation, version)."""
         with self.db_telearseg.session_factory() as session:
             try:
                 quotation = session.execute(
@@ -3291,62 +3439,19 @@ class InternalManagementRepository:
                 ).scalar_one_or_none()
                 if quotation is None:
                     raise CustomAPIException("Proforma no encontrada", 404)
-
-                inspection = None
-                if quotation.inspection_id is not None:
-                    inspection = self._get_inspection(session, quotation.inspection_id)
-
-                company = None
-                if quotation.client_company is not None:
-                    company = session.execute(
-                        select(ClientCompany).where(
-                            ClientCompany.id_company == quotation.client_company
-                        )
-                    ).scalar_one_or_none()
-
-                # Asesor: el asignado a la inspección (sales_user) o, si no hay,
-                # quien creó la proforma (ambos son public.users.user)
-                seller_user = self._quotation_seller_user(quotation, inspection)
-                seller = None
-                if seller_user:
-                    seller = session.execute(
-                        select(Users.user, Users.email, Users.attributes).where(
-                            Users.user == seller_user
-                        )
-                    ).first()
-
-                items = session.execute(
-                    select(SaleQuotationItem)
-                    .where(SaleQuotationItem.sale_quote_id == id_quote)
-                    .order_by(SaleQuotationItem.item_number, SaleQuotationItem.id_item)
-                ).scalars().all()
-                components = session.execute(
-                    select(SaleAdditionalMaterials)
-                    .where(SaleAdditionalMaterials.sale_quote_id == id_quote)
-                    .order_by(SaleAdditionalMaterials.id_extra)
-                ).scalars().all()
-
-                material_ids = {
-                    record.material_id
-                    for record in (*items, *components)
-                    if record.material_id is not None
-                }
-                equipment = {}
-                if material_ids:
-                    equipment = {
-                        record.id_equipment: record
-                        for record in session.execute(
-                            select(TechnicalEquipment).where(
-                                TechnicalEquipment.id_equipment.in_(material_ids)
-                            )
-                        ).scalars().all()
-                    }
-
-                return quotation, inspection, company, seller, items, components, equipment
+                version = session.execute(
+                    select(SaleQuotationVersion).where(
+                        SaleQuotationVersion.quote_id == id_quote,
+                        SaleQuotationVersion.version_number == version_number,
+                    )
+                ).scalar_one_or_none()
+                if version is None:
+                    raise CustomAPIException("Versión de la proforma no encontrada", 404)
+                return quotation, version
             except Exception as exception:
                 self._raise_database_error(
                     exception,
-                    "Error al obtener la proforma de la base de datos",
+                    "Error al obtener la versión de la proforma",
                     internal,
                     external,
                 )
@@ -4157,6 +4262,8 @@ class InternalManagementRepository:
         if quotation is not None:
             self._apply_changes_to_quotation(session, inspection, quotation, changes, user)
             management.quoted_amount = quotation.total
+            # Historial: la proforma cambió con los materiales del técnico
+            self._record_quotation_version(session, quotation.id_quote, user)
 
         now = datetime.now()
         for change in changes:

@@ -662,6 +662,78 @@ class GlpiProxyView(MethodView):
         except Exception as ex:
             return CustomAPIException.check_exception(ex, function_name, internal_process)
 
+    def get_sale_quotation_versions(self, id_quote, **kwargs):
+        """Historial de versiones de la proforma (una por cada guardado con cambios)."""
+        internal_process = (None, None)
+        function_name = "get_sale_quotation_versions"
+        response = {}
+        status_code = 500
+        try:
+            start_time = default_timer()
+            internal_transaction_id = str(generate_internal_transaction_id())
+            external_transaction_id = request.headers.get('externalTransactionId')
+            internal_process = (internal_transaction_id, external_transaction_id)
+            response["internal_transaction_id"] = internal_transaction_id
+            response["external_transaction_id"] = external_transaction_id
+            logger.info(
+                f"start request: {function_name}, channel: {request.headers.get('channel')}",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            response["data"] = self.internal_management_use_case.get_sale_quotation_versions(
+                id_quote,
+                internal_transaction_id,
+                external_transaction_id,
+            )
+            response["error_code"] = 0
+            response["message"] = "Datos obtenidos correctamente"
+            logger.info(
+                f"Fin de la transacción, procesada en : {default_timer() - start_time} milisegundos",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            status_code = 200
+        except Exception as ex:
+            response, status_code = CustomAPIException.check_exception(
+                ex, function_name, internal_process
+            )
+
+        return response, status_code
+
+    def download_sale_quotation_version_pdf(self, id_quote, version_number, inline=False, **kwargs):
+        """PDF de una versión de la proforma; con inline=true se muestra en el navegador."""
+        internal_process = (None, None)
+        function_name = "download_sale_quotation_version_pdf"
+        try:
+            start_time = default_timer()
+            internal_transaction_id = str(generate_internal_transaction_id())
+            external_transaction_id = request.headers.get('externalTransactionId')
+            internal_process = (internal_transaction_id, external_transaction_id)
+            logger.info(
+                f"start request: {function_name}, channel: {request.headers.get('channel')}",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            content, name = self.internal_management_use_case.generate_sale_quotation_version_pdf(
+                id_quote,
+                version_number,
+                internal_transaction_id,
+                external_transaction_id,
+            )
+            logger.info(
+                f"Fin de la transacción, procesada en : {default_timer() - start_time} milisegundos",
+                internal=internal_transaction_id,
+                external=external_transaction_id,
+            )
+            return send_file(
+                BytesIO(content),
+                mimetype="application/pdf",
+                as_attachment=not inline,
+                download_name=name,
+            )
+        except Exception as ex:
+            return CustomAPIException.check_exception(ex, function_name, internal_process)
+
     def download_sale_quotation_word(self, id_quote, **kwargs):
         """Genera la proforma en Word (.docx), con el mismo contenido que el PDF."""
         internal_process = (None, None)

@@ -888,6 +888,47 @@ Los tres salen de `InternalManagementUseCase._build_sale_quotation_document`:
 - PVP = `total / quantity`. Ganancia % = `profit_margin`; en materiales varios es
   `profit_margin_dollar / (base_price + profit_margin_dollar)` (ponderado sobre la venta).
 
+### Historial de versiones
+
+Cada guardado que cambia la proforma deja una versión en
+`internal_management.sale_quotation_version` (`quote_id`, `version_number` 1, 2, 3…
+por proforma, `snapshot` JSONB, `total`, `created_at`, `created_by`).
+
+- **Qué se guarda**: `snapshot` es el mismo diccionario con el que se genera el PDF
+  (`build_proforma_document_data` en `utils/proforma_document.py`), con los montos
+  como texto y las fechas en ISO (`document_to_snapshot`). Guarda los datos tal como
+  estaban: si después cambian el catálogo, el asesor o el cliente, la versión no
+  cambia.
+- **Cuándo**: `_record_quotation_version`, dentro de la misma transacción (si falla,
+  se revierte el guardado):
+  - en `POST` y `PUT /register-commercial`, después de `save_sale_quotation`
+    (solo si el body trae `sale_quotation`), con `created_by` = usuario que guarda;
+  - al aplicar a la proforma los cambios del técnico (`_apply_technical_material_changes`,
+    sección 6), con `created_by` = quien vuelve a aprobar Técnica.
+- **Sin cambios no hay versión**: antes de comparar se hace `flush` + `expire_all`
+  para leer los montos de la BD (redondeados como en el PDF) y se compara con el
+  `snapshot` de la última versión; si es igual no se inserta nada. Cambiar el
+  teléfono o el correo del asesor, o la descripción de un producto en el catálogo,
+  sí genera una versión nueva al siguiente guardado, porque cambia el PDF.
+- Las proformas guardadas antes de existir el historial no tienen versiones hasta
+  su próximo guardado con cambios (no hay script de carga inicial).
+- **Endpoints**:
+  - `GET /sale-quotation/{id_quote}/versions`: de la más reciente a la más antigua,
+    con `id_version`, `version_number`, `created_at`, `created_by`, `total` e
+    `items_count`. 404 si la proforma no existe.
+  - `GET /sale-quotation/{id_quote}/versions/{version_number}/pdf` (`inline=true`
+    para verla en el navegador): genera el PDF con `generate_proforma_pdf(snapshot)`,
+    es decir, con el **formato actual** del PDF. La fecha es la de creación de la
+    proforma (`sale_quotation.created_at`), como en el PDF normal. Nombre:
+    `<quote_number> - <proyecto> - v<N>.pdf`. 404 si la proforma o la versión no
+    existen.
+- **Front**: en `tickets-commercial`, opción "Historial de proforma" del menú de
+  acciones de la tabla de registros comerciales; abre
+  `components/modals/quotation-history-modal` (timeline de PrimeNG) con ver y
+  descargar PDF por versión.
+- Tests: `swagger_server/test/test_sale_quotation_versions.py` y
+  `test_applied_changes_create_quotation_version` en `test_technical_material_sync.py`.
+
 ### Fórmula del precio de venta (margen sobre la venta)
 
 El % de ganancia es margen sobre el precio de venta, no markup sobre el costo:

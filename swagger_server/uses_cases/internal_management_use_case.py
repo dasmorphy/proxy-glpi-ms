@@ -16,21 +16,29 @@ from swagger_server.utils.inspection_documents import (
 )
 from swagger_server.utils.commercial_records_excel import generate_commercial_records_excel
 from swagger_server.utils.proforma_excel import generate_proforma_excel
-from swagger_server.utils.proforma_pdf import format_quantity, generate_proforma_pdf
+from swagger_server.utils.proforma_document import (
+    build_proforma_document_data,
+    document_from_snapshot,
+)
+from swagger_server.utils.proforma_pdf import generate_proforma_pdf
 from swagger_server.utils.proforma_word import generate_proforma_word
 
 PROJECT_NAME_MAX_LENGTH = 80
 
 
-def sale_quotation_file_name(quotation, project, extension):
+def sale_quotation_file_name(quotation, project, extension, suffix=None):
     """Nombre del PDF/Excel de la proforma: "<quote_number> - <proyecto>.<ext>".
-    quote_number es "<código del asesor>-<id_quote>"; sin proyecto queda solo el código."""
+    quote_number es "<código del asesor>-<id_quote>"; sin proyecto queda solo el código.
+    Con suffix (p. ej. "v3" en el historial) se agrega " - <suffix>" antes de la extensión."""
     code = quotation.quote_number or str(quotation.id_quote)
     # Caracteres no válidos en nombres de archivo (Windows) y de control
     project = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", project or "")
     project = re.sub(r"\s+", " ", project).strip(" .")
     project = project[:PROJECT_NAME_MAX_LENGTH].rstrip(" .")
-    return f"{code} - {project}.{extension}" if project else f"{code}.{extension}"
+    name = f"{code} - {project}" if project else code
+    if suffix:
+        name = f"{name} - {suffix}"
+    return f"{name}.{extension}"
 
 
 @dataclass
@@ -597,95 +605,45 @@ class InternalManagementUseCase:
                 id_quote, internal, external
             )
         )
-
-        components_by_item = {}
-        for component in components:
-            components_by_item.setdefault(component.quotation_item_id, []).append(component)
-
-        def product(material_id):
-            record = equipment.get(material_id)
-            return record.product if record else None
-
-        def margin_rate(item):
-            # En los bundles el % es el ponderado de sus componentes, sobre la
-            # venta: ganancia / PVP (PVP = costo + ganancia)
-            base = getattr(item, "base_price", None)
-            margin = getattr(item, "profit_margin_dollar", None)
-            if item.is_bundle and base is not None and margin is not None and base + margin:
-                return margin / (base + margin)
-            return getattr(item, "profit_margin", None)
-
-        document_items = []
-        for item in items:
-            label = None
-            model = item.model
-            description = item.description
-            if item.is_bundle:
-                label, model = "Materiales varios", model or "M/V"
-                description = ", ".join(
-                    f"{format_quantity(component.quantity)} {name}"
-                    for component in components_by_item.get(item.id_item, [])
-                    for name in [product(component.material_id) or component.description]
-                    if name
-                )
-            elif item.is_labor:
-                label, model = "Mano de obra", model or "M/V"
-            elif not item.is_new and item.material_id in equipment:
-                model = equipment[item.material_id].model
-                description = equipment[item.material_id].product
-
-            quantity = item.quantity or 0
-            document_items.append({
-                "item_number": item.item_number,
-                "model": model,
-                "label": label,
-                "description": description,
-                "quantity": item.quantity,
-                "base_price": getattr(item, "base_price", None),
-                "profit_margin": margin_rate(item),
-                "profit_margin_dollar": getattr(item, "profit_margin_dollar", None),
-                "price": (item.total or 0) / quantity if quantity else item.total,
-                "total": item.total,
-            })
-
-        seller_attributes = (seller.attributes if seller else None) or {}
-
-        def seller_contact(value):
-            # Vacío -> None: el documento usa el teléfono / correo de la empresa
-            return str(value).strip() or None if value else None
-
-        return quotation, {
-            "quote_number": quotation.quote_number,
-            "date": quotation.created_at,
-            "ruc": company.identity if company else None,
-            "client": company.company_name if company else None,
-            "requested_by": inspection.contact if inspection else None,
-            "project": inspection.title_ticket if inspection else None,
-            # Asesor asignado a la inspección (sales_user); sin asignar, quien creó la proforma
-            "seller_name": (
-                seller_attributes.get("fullname")
-                or (getattr(inspection, "sales_user", None) if inspection else None)
-                or quotation.created_by
-                or ""
-            ),
-            # Contacto del asesor (public.users.email / attributes.cell_phone)
-            "seller_phone": seller_contact(seller_attributes.get("cell_phone")),
-            "seller_email": seller_contact(getattr(seller, "email", None)),
-            "items": document_items,
-            "subtotal": quotation.subtotal,
-            "iva_rate": getattr(quotation, "iva_rate", None),
-            "iva": quotation.iva,
-            "total": quotation.total,
-            "delivery_time": quotation.delivery_time,
-            "payment_terms": quotation.payment_terms,
-            "validity_days": quotation.validity_days,
-        }
+        return quotation, build_proforma_document_data(
+            quotation, inspection, company, seller, items, components, equipment
+        )
 
     def generate_sale_quotation_pdf(self, id_quote, internal, external):
         """Retorna el PDF de la proforma en bytes y el nombre del archivo."""
         quotation, data = self._build_sale_quotation_document(id_quote, internal, external)
         content = generate_proforma_pdf(data)
         return content, sale_quotation_file_name(quotation, data["project"], "pdf")
+
+    def get_sale_quotation_versions(self, id_quote, internal, external):
+        """Historial de la proforma, de la versión más reciente a la más antigua."""
+        versions = self.internal_management_repository.get_sale_quotation_versions(
+            id_quote, internal, external
+        )
+        return [
+            {
+                "id_version": version.id_version,
+                "quote_id": version.quote_id,
+                "version_number": version.version_number,
+                "created_at": version.created_at,
+                "created_by": version.created_by,
+                "total": self._amount(version.total),
+                "items_count": len((version.snapshot or {}).get("items") or []),
+            }
+            for version in versions
+        ]
+
+    def generate_sale_quotation_version_pdf(self, id_quote, version_number, internal, external):
+        """PDF de una versión de la proforma (con el formato actual) y su nombre."""
+        quotation, version = self.internal_management_repository.get_sale_quotation_version(
+            id_quote, version_number, internal, external
+        )
+        data = document_from_snapshot(version.snapshot)
+        content = generate_proforma_pdf(data)
+        name = sale_quotation_file_name(
+            quotation, data.get("project"), "pdf", suffix=f"v{version.version_number}"
+        )
+        return content, name
 
     def generate_sale_quotation_word(self, id_quote, internal, external):
         """Retorna la proforma en Word (mismo contenido que el PDF) y el nombre del archivo."""

@@ -17,6 +17,7 @@ from swagger_server.models.db.pending_material import PendingMaterial
 from swagger_server.models.db.sale_additional_materials import SaleAdditionalMaterials
 from swagger_server.models.db.sale_quotation import SaleQuotation
 from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
+from swagger_server.models.db.sale_quotation_version import SaleQuotationVersion
 from swagger_server.models.db.task_technical import TaskTechnical
 from swagger_server.models.db.task_technical_assignments import TaskTechnicalAssignment
 from swagger_server.models.db.technical_equipment import TechnicalEquipment
@@ -44,6 +45,7 @@ TABLES = [
     MaterialDeliveryHistory.__table__,
     MaterialDeliveryDetail.__table__,
     TechnicalMaterialChange.__table__,
+    SaleQuotationVersion.__table__,
 ]
 
 
@@ -64,6 +66,8 @@ def sqlite_repository():
     Base.metadata.create_all(engine, tables=TABLES)
     repository = InternalManagementRepository.__new__(InternalManagementRepository)
     repository.db_telearseg = SimpleNamespace(session_factory=sessionmaker(engine))
+    # public.users no existe en SQLite: la proforma sale con el contacto de la empresa
+    repository._find_quotation_seller = lambda session, seller_user: None
     return repository
 
 

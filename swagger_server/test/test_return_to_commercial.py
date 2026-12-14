@@ -48,6 +48,8 @@ def sqlite_repository():
     repository = InternalManagementRepository.__new__(InternalManagementRepository)
     repository.db_telearseg = SimpleNamespace(session_factory=sessionmaker(engine))
     repository.rabbitMQ = MagicMock()
+    # public.users no existe en SQLite: la proforma sale con el contacto de la empresa
+    repository._find_quotation_seller = lambda session, seller_user: None
     return repository
 
 

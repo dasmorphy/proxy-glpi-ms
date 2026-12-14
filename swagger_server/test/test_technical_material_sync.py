@@ -15,6 +15,7 @@ from swagger_server.models.db.pending_material import PendingMaterial
 from swagger_server.models.db.sale_additional_materials import SaleAdditionalMaterials
 from swagger_server.models.db.sale_quotation import SaleQuotation
 from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
+from swagger_server.models.db.sale_quotation_version import SaleQuotationVersion
 from swagger_server.models.db.technical_equipment import TechnicalEquipment
 from swagger_server.models.db.technical_material_change import TechnicalMaterialChange
 from swagger_server.models.db.technical_ticket_management import TechnicalTicketManagement
@@ -365,12 +366,24 @@ class TestTechnicalMaterialSync(unittest.TestCase):
             self.assertEqual([ADDED, REMOVED], [change.action for change in self.changes(session)
                                                 if change.material_tech_ticket_id == router_id])
 
+    def test_applied_changes_create_quotation_version(self):
+        self.save_technical([CAMERA, SENSOR, {**SWITCH, "quantity": 7}, CABLE, SWITCH_EXTRA])
+        self.approve_technical()
+
+        with self.session() as session:
+            [version] = session.execute(select(SaleQuotationVersion)).scalars().all()
+            self.assertEqual((15, 1, "jefe"),
+                             (version.quote_id, version.version_number, version.created_by))
+            self.assertEqual(session.get(SaleQuotation, 15).total, version.total)
+
     def test_unchanged_save_logs_nothing(self):
         self.save_technical([CAMERA, SENSOR, SWITCH, CABLE, SWITCH_EXTRA])
         self.approve_technical()
         with self.session() as session:
             self.assertEqual([], self.changes(session))
             self.assertEqual(Decimal("193.20"), session.get(SaleQuotation, 15).total)
+            # Sin cambios del técnico la proforma no cambia: no hay versión
+            self.assertEqual([], session.execute(select(SaleQuotationVersion)).scalars().all())
 
     def test_without_quotation_nothing_is_logged(self):
         with self.session() as session:

@@ -125,6 +125,8 @@ class FakeSession:
 def build_repository(session):
     repository = InternalManagementRepository.__new__(InternalManagementRepository)
     repository.db_telearseg = SimpleNamespace(session_factory=lambda: session)
+    # El historial de versiones se prueba con SQLite (test_sale_quotation_versions.py)
+    repository._record_quotation_version = lambda session, quote_id, user: None
     return repository
 
 
