@@ -290,6 +290,30 @@ class WorkItemRepository:
                 item.code = self.generate_code(item.id_work_item)
                 self._add_event(session, item, "created", actor, note=item.title)
                 session.commit()
+
+                try:
+                    data_notification = {
+                        "channel": "TLSG_WEB",
+                        "data": {
+                            "data": {
+                                "work_item_id": item.id_work_item
+                            },
+                            "notification_type": "NEW_TASK_ASSIGNED",
+                            "user_ids": [str(data["assignee_id"])] if data.get("assignee_id") else [],                            
+                            "variables": {
+                                "username": actor.get("user"),
+                            }
+                        },
+                        "externalTransactionId": external
+                    }
+
+                    self.rabbitMQ.send_event(
+                        routing_key="work.callbacks.notification",
+                        body=data_notification
+                    )
+                except Exception as e:
+                    logger.error("Error enviando notificación: {}", str(e), internal=internal, external=external)
+
                 return {"id_work_item": item.id_work_item, "code": item.code}
             except Exception as exception:
                 session.rollback()
