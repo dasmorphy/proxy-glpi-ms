@@ -13,9 +13,13 @@ from swagger_server.models.db.commercial_ticket_management import CommercialTick
 from swagger_server.models.db.financial_ticket_management import FinancialTicketManagement
 from swagger_server.models.db.history_area_ticket import HistoryAreaTicket
 from swagger_server.models.db.inspection_technical import InspectionTechnical
+from swagger_server.models.db.material_delivery_detail import MaterialDeliveryDetail
 from swagger_server.models.db.material_delivery_history import MaterialDeliveryHistory
+from swagger_server.models.db.pending_material import PendingMaterial
 from swagger_server.models.db.sale_quotation import SaleQuotation
+from swagger_server.models.db.sale_quotation_item import SaleQuotationItem
 from swagger_server.models.db.task_technical import TaskTechnical
+from swagger_server.models.db.technical_equipment import TechnicalEquipment
 from swagger_server.repository.internal_management_repository import (
     InternalManagementRepository,
 )
@@ -152,6 +156,94 @@ class TestReturnToCommercial(unittest.TestCase):
         self.assert_rejected(400, "gestiones financieras")
         self.update(FinancialTicketManagement, 1, status="Cobrada")
         self.assert_rejected(400, "facturas cobradas")
+
+
+class TestReturnAssistanceToCommercial(unittest.TestCase):
+    """Asistencia aprobada en Financiera: se devuelve revirtiendo su entrega
+    automática (el stock vuelve a bodega)."""
+
+    def setUp(self):
+        self.repository = sqlite_repository()
+        with self.session() as session:
+            session.add_all([
+                InspectionTechnical(id_inspection=89, code="INS-89", status="En proceso",
+                                    type="Asistencia", management_area="Financiera",
+                                    next_area="Financiera"),
+                CommercialTicketManagement(id_management_commercial=9, ticket_id=89, status_id=5),
+                HistoryAreaTicket(ticket_id=89, previous_area="Comercial",
+                                  current_area="Financiera"),
+                SaleQuotation(id_quote=15, inspection_id=89, quote_number="PRF-15"),
+                SaleQuotationItem(id_item=1, sale_quote_id=15, material_id=100, quantity=2),
+                SaleQuotationItem(id_item=2, sale_quote_id=15, material_id=100, quantity=1),
+                SaleQuotationItem(id_item=3, sale_quote_id=15, is_new=True, quantity=4),
+                TechnicalEquipment(id_equipment=100, product="Cámara IP", stock=5),
+                PendingMaterial(id_pending_material=7, inspection_id=89, quote_id=15,
+                                quotation_item_id=3, quantity=4),
+                MaterialDeliveryHistory(
+                    id_history=47, task_id=None, quote_id=15,
+                    observation=MaterialDeliveryHistory.ASSISTANCE_OBSERVATION,
+                    status=MaterialDeliveryHistory.STATUS_REGISTERED,
+                ),
+                MaterialDeliveryDetail(history_id=47, quotation_item_id=1, material_id=100,
+                                       quantity_delivered=2, quantity_remaining=0),
+                MaterialDeliveryDetail(history_id=47, quotation_item_id=2, material_id=100,
+                                       quantity_delivered=1, quantity_remaining=0),
+                # Producto nuevo aún sin crear: no descontó stock
+                MaterialDeliveryDetail(history_id=47, quotation_item_id=3,
+                                       pending_material_id=7, quantity_delivered=4,
+                                       quantity_remaining=0),
+            ])
+            session.commit()
+
+    def session(self):
+        return self.repository.db_telearseg.session_factory()
+
+    def return_it(self):
+        data = {"inspection_id": 89, "reason": "Cambio en la proforma", "user": "dmales"}
+        return self.repository.return_to_commercial(data, None, None)
+
+    def test_returns_assistance_and_restores_stock(self):
+        result = self.return_it()
+
+        self.assertEqual("Comercial", result["management_area"])
+        with self.session() as session:
+            inspection = session.get(InspectionTechnical, 89)
+            self.assertEqual(("Comercial", "Financiera"),
+                             (inspection.management_area, inspection.next_area))
+            self.assertEqual(8, session.get(TechnicalEquipment, 100).stock)
+            self.assertIsNone(session.get(MaterialDeliveryHistory, 47))
+            self.assertEqual([], session.execute(select(MaterialDeliveryDetail)).all())
+            # Los pendientes se conservan; save_sale_quotation los re-vincula
+            self.assertIsNotNone(session.get(PendingMaterial, 7))
+            followups = [f.observations for f in session.execute(
+                select(CommercialFollowup).order_by(CommercialFollowup.id_followup)
+            ).scalars()]
+            self.assertIn('"Cámara IP": +3', followups[-1])
+            # Ya no está bloqueada: Comercial puede editar la proforma
+            self.assertFalse(
+                InternalManagementRepository._assistance_sent_to_financial(session, inspection)
+            )
+
+    def test_project_delivery_still_blocks_and_rolls_back(self):
+        with self.session() as session:
+            session.add(TaskTechnical(id_task=3, inspection_id=89, code="PRY-3"))
+            session.add(MaterialDeliveryHistory(task_id=3, quote_id=15, delivered_to="jperez"))
+            session.commit()
+
+        with self.assertRaises(CustomAPIException) as error:
+            self.return_it()
+        self.assertIn("materiales entregados", str(error.exception))
+        with self.session() as session:
+            self.assertEqual(5, session.get(TechnicalEquipment, 100).stock)
+            self.assertIsNotNone(session.get(MaterialDeliveryHistory, 47))
+            self.assertEqual("Financiera", session.get(InspectionTechnical, 89).management_area)
+
+    def test_assistance_still_locked_while_in_financial(self):
+        with self.session() as session:
+            inspection = session.get(InspectionTechnical, 89)
+            self.assertTrue(
+                InternalManagementRepository._assistance_sent_to_financial(session, inspection)
+            )
 
 
 class TestReturnToCommercialUseCase(unittest.TestCase):

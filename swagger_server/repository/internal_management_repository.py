@@ -2287,11 +2287,6 @@ class InternalManagementRepository:
                     raise CustomAPIException(
                         "El registro está finalizado; no se puede devolver", 400
                     )
-                if self._is_assistance(inspection) and previous_area == "Financiera":
-                    raise CustomAPIException(
-                        "Las asistencias no se pueden devolver a Comercial", 400
-                    )
-
                 management = self._get_latest_management(
                     session,
                     CommercialTicketManagement,
@@ -2303,9 +2298,15 @@ class InternalManagementRepository:
                 if management.status_id != self.COMMERCIAL_STATUS_APPROVED:
                     raise CustomAPIException("La gestión comercial no está aprobada", 400)
 
+                user = data.get("user")
+                reverted = []
+                if self._is_assistance(inspection):
+                    # Antes de validar entregas: la automática se revierte, las demás bloquean
+                    reverted = self._revert_assistance_discount(
+                        session, inspection.id_inspection, user
+                    )
                 self._ensure_returnable(session, inspection.id_inspection, "Comercial")
 
-                user = data.get("user")
                 management.status_id = self.COMMERCIAL_STATUS_PENDING
                 management.updated_by = user
                 inspection.management_area = "Comercial"
@@ -2324,6 +2325,13 @@ class InternalManagementRepository:
                     observations=f"Devuelto a Comercial desde {previous_area}: {data['reason']}",
                     created_by=user,
                 ))
+                if reverted:
+                    session.add(CommercialFollowup(
+                        management_commercial_id=management.id_management_commercial,
+                        observations="Stock devuelto a bodega por la devolución: "
+                        + ", ".join(reverted),
+                        created_by=user,
+                    ))
                 session.commit()
                 return {
                     "inspection_id": inspection.id_inspection,
@@ -3795,9 +3803,11 @@ class InternalManagementRepository:
 
     @classmethod
     def _assistance_sent_to_financial(cls, session, ticket):
-        """Asistencia aprobada con el flujo directo Comercial -> Financiera (ya
-        descontó stock). Las antiguas pasaron por Proyectos y siguen ese flujo."""
-        if not cls._is_assistance(ticket):
+        """Asistencia aprobada con el flujo directo Comercial -> Financiera que
+        sigue en Financiera. Las antiguas pasaron por Proyectos y siguen ese
+        flujo. Devuelta a Comercial (return_to_commercial) deja de estar
+        bloqueada aunque el historial conserve el paso a Financiera."""
+        if not cls._is_assistance(ticket) or ticket.management_area != "Financiera":
             return False
         return session.execute(
             select(exists().where(
@@ -3806,6 +3816,71 @@ class InternalManagementRepository:
                 HistoryAreaTicket.current_area == "Financiera",
             ))
         ).scalar()
+
+    @staticmethod
+    def _revert_assistance_discount(session, inspection_id, user):
+        """Revierte las entregas automáticas de la Asistencia (descuento al
+        aprobarse): devuelve el stock a los productos del catálogo y borra la
+        entrega, porque su detalle referencia líneas de la proforma que se van
+        a editar. Los detalles de productos nuevos aún sin crear no descontaron
+        stock; al borrarlos, resolve_pending_material ya no los resta. Las
+        entregas de bodega a proyectos no se tocan. Devuelve '"<producto>": +N'
+        por cada producto repuesto."""
+        histories = session.execute(
+            select(MaterialDeliveryHistory)
+            .join(SaleQuotation, SaleQuotation.id_quote == MaterialDeliveryHistory.quote_id)
+            .where(
+                SaleQuotation.inspection_id == inspection_id,
+                MaterialDeliveryHistory.task_id.is_(None),
+                MaterialDeliveryHistory.observation
+                == MaterialDeliveryHistory.ASSISTANCE_OBSERVATION,
+            )
+        ).scalars().all()
+        if not histories:
+            return []
+        history_ids = [history.id_history for history in histories]
+
+        details = session.execute(
+            select(MaterialDeliveryDetail)
+            .where(MaterialDeliveryDetail.history_id.in_(history_ids))
+        ).scalars().all()
+        # Solo las entregas Registradas descontaron stock
+        registered = {
+            history.id_history
+            for history in histories
+            if history.status == MaterialDeliveryHistory.STATUS_REGISTERED
+        }
+        restore = {}
+        for detail in details:
+            if detail.history_id in registered and detail.material_id is not None:
+                restore[detail.material_id] = (
+                    restore.get(detail.material_id, 0) + int(detail.quantity_delivered or 0)
+                )
+
+        reverted = []
+        if restore:
+            equipment = session.execute(
+                select(TechnicalEquipment)
+                .where(TechnicalEquipment.id_equipment.in_(restore))
+                .order_by(TechnicalEquipment.id_equipment)
+                .with_for_update()
+            ).scalars().all()
+            for record in equipment:
+                quantity = restore[record.id_equipment]
+                record.stock = int(record.stock or 0) + quantity
+                record.updated_by = user
+                reverted.append(f'"{record.product}": +{quantity}')
+
+        session.execute(
+            delete(MaterialDeliveryDetail)
+            .where(MaterialDeliveryDetail.history_id.in_(history_ids))
+        )
+        session.execute(
+            delete(MaterialDeliveryHistory)
+            .where(MaterialDeliveryHistory.id_history.in_(history_ids))
+        )
+        session.flush()
+        return reverted
 
     def _discount_assistance_materials(self, session, quote_id, user):
         """Registra la entrega automática de la Asistencia aprobada y descuenta

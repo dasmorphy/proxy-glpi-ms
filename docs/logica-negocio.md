@@ -546,10 +546,12 @@ Antes de aprobar nunca se descuenta (guardar la proforma en Pendiente no toca el
 stock). Después de aprobada:
 
 - `_assistance_sent_to_financial` (Asistencia con historial `Comercial →
-  Financiera`): `POST /register-commercial`, y `PUT` con `sale_quotation` o con
+  Financiera` **que sigue en Financiera**): `POST /register-commercial`, y `PUT` con `sale_quotation` o con
   un `status_id` distinto de 5, responden 400. El `PUT` de otros campos
   (observaciones, etc.) sí se permite.
-- No se puede devolver a Comercial desde Financiera (sección 5).
+- Se puede devolver a Comercial desde Financiera (sección 5): se revierte la
+  entrega automática, el stock vuelve a bodega y deja de estar bloqueada.
+  Mientras el descuento esté desactivado, al volver a aprobarla no se descuenta.
 - `approve-ticket-commercial` (Proyectos → Financiera) responde 400.
 - `ready_for_project` es `false` (flag de `GET /inspection` y filtro
   `ready_for_project=true`): no se crea proyecto.
@@ -644,9 +646,8 @@ se hacía con cambios manuales en la base.
 | La inspección existe | 404 `Inspección no encontrada` |
 | `management_area` en `Proyectos` o `Financiera` | 400 (`ya está en Comercial` / `Solo se pueden devolver registros de Proyectos o Financiera`) |
 | `status` de la inspección distinto de `Finalizado` | 400 |
-| No es una Asistencia en Financiera | 400 `Las asistencias no se pueden devolver a Comercial` (ya descontaron stock; sección 3) |
 | Última gestión comercial existe y está aprobada (5) | 404 / 400 |
-| Ninguna proforma de la inspección tiene entregas (`material_delivery_history`) | 400: el detalle de la entrega referencia las líneas, que no se podrían recrear al editar |
+| Ninguna proforma de la inspección tiene entregas (`material_delivery_history`), salvo la automática de una Asistencia, que se revierte antes de validar | 400: el detalle de la entrega referencia las líneas, que no se podrían recrear al editar |
 | No hay gestiones financieras (`Cobrada` tiene su propio mensaje) | 400: hay que eliminarlas antes |
 
 ### Efectos (una transacción)
@@ -656,6 +657,17 @@ se hacía con cambios manuales en la base.
 - `history_area_ticket`: `previous_area` (Proyectos/Financiera) → `Comercial`, con
   el motivo en `reason`.
 - `commercial_followup` con `"Devuelto a Comercial desde <área>: <motivo>"`.
+- **Asistencia** (`_revert_assistance_discount`): sus entregas automáticas
+  (`task_id NULL`, observación `Descuento automático por asistencia`) se
+  revierten. El stock que descontaron vuelve a cada producto del catálogo
+  (solo las `Registrada`; los productos nuevos aún sin crear no descontaron) y la
+  entrega se **borra** (cabecera y detalle), porque el detalle referencia las
+  líneas de la proforma (`material_delivery_detail_source_check`). Queda
+  constancia en otro `commercial_followup`: `"Stock devuelto a bodega por la
+  devolución: "<producto>": +N, …"`. `next_area` vuelve a ser `Financiera`. Las
+  entregas a proyectos siguen bloqueando y la reversión se deshace con el resto
+  de la transacción. Al volver a aprobarla, con el descuento desactivado
+  (TEMPORAL, sección 3), no se descuenta de nuevo.
 - **No se tocan** la proforma, los pendientes ni el proyecto (`task_technical`).
   Al editar la proforma, `save_sale_quotation` re-vincula los pendientes (sección 1).
   Al aprobar otra vez, `update_ticket_commercial` mueve el registro a Proyectos y

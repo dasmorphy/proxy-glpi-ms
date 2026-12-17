@@ -226,14 +226,24 @@ class TestAssistanceGoesToFinancial(unittest.TestCase):
         self.assertEqual({100: 0, 200: 10}, self.stock())
         self.assertEqual(1, len(self.deliveries()))
 
-    def test_assistance_cannot_be_returned_to_commercial(self):
+    def test_returned_assistance_is_edited_and_reapproved_without_discount(self):
         self.approve()
+        self.repository.return_to_commercial(
+            {"inspection_id": 50, "reason": "Cambio en la proforma", "user": "conta"},
+            "i", "e",
+        )
 
-        self.assert_rejected("no se pueden devolver a Comercial", lambda: (
-            self.repository.return_to_commercial(
-                {"inspection_id": 50, "reason": "x", "user": "conta"}, "i", "e"
-            )
-        ))
+        # Devuelta: Comercial puede cambiar la proforma y volver a aprobarla
+        self.approve(quotation(camera_quantity=2))
+
+        with self.session() as session:
+            inspection = session.get(InspectionTechnical, 50)
+            self.assertEqual(("Financiera", "Financiera"),
+                             (inspection.management_area, inspection.next_area))
+            self.assertEqual(APPROVED, session.get(CommercialTicketManagement, 9).status_id)
+        # TEMPORAL: con el descuento desactivado no se vuelve a descontar
+        self.assertEqual({100: 5, 200: 30}, self.stock())
+        self.assertEqual([], self.deliveries())
 
     def test_projects_to_financial_step_is_rejected(self):
         self.approve()
