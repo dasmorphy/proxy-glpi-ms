@@ -131,6 +131,9 @@ class WorkItemUseCase:
             id_work_item, inspection_id, self.actor(body), internal, external
         )
 
+    def delete_work_item(self, id_work_item, params, internal, external):
+        return self.repository.delete_work_item(id_work_item, self.actor(params), internal, external)
+
     def unlink_inspection(self, id_work_item, inspection_id, params, internal, external):
         return self.repository.unlink_inspection(
             id_work_item, inspection_id, self.actor(params), internal, external
@@ -179,8 +182,6 @@ class WorkItemUseCase:
 
         if (not partial or "title" in data) and not data.get("title"):
             raise CustomAPIException("El campo title es obligatorio", 400)
-        if (not partial or "commitment_date" in data) and data.get("commitment_date") is None:
-            raise CustomAPIException("El campo commitment_date es obligatorio", 400)
         if partial and "client_id" not in data:
             # El repositorio valida la ubicación contra el cliente
             raise CustomAPIException("El campo client_id es obligatorio", 400)

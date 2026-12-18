@@ -1316,7 +1316,7 @@ CREATE TABLE IF NOT EXISTS internal_management.work_item
     assignee_name text,
     priority text NOT NULL DEFAULT 'Media',
     scheduled_date date,
-    commitment_date date NOT NULL,
+    commitment_date date,
     current_situation text,
     next_step text,
     next_step_date date,
@@ -1502,3 +1502,6 @@ ALTER TABLE IF EXISTS internal_management.sale_quotation_version
 
 CREATE INDEX IF NOT EXISTS sale_quotation_version_quote_idx
     ON internal_management.sale_quotation_version (quote_id);
+
+-- Tablero de trabajos: la fecha de compromiso deja de ser obligatoria (el alta no la pide)
+ALTER TABLE internal_management.work_item ALTER COLUMN commitment_date DROP NOT NULL;

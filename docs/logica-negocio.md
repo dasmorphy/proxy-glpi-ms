@@ -1039,7 +1039,8 @@ Código propio, separado del resto: `controllers/work_item_controller.py`
   cierre (`report_delivered`, `uploaded_to_vision`, `invoiced`), `version` (bloqueo
   optimista) y `deleted_at` (borrado lógico). `code` = `TRB-<año>-<id 4 dígitos>`.
 - `internal_management.work_item_event`: bitácora (`created`, `edited`, `status`,
-  `area`, `assignee`, `follow_up`, `comment`, `checklist`, `linked`, `unlinked`).
+  `area`, `assignee`, `follow_up`, `comment`, `checklist`, `linked`, `unlinked`,
+  `deleted`).
 - `internal_management.inspection_technical.work_item_id`: un trabajo tiene 0..N
   casos; un caso pertenece como máximo a un trabajo.
 
@@ -1092,7 +1093,15 @@ Reglas de `POST /work-items/{id}/status` (`change_status`):
 Alta (`POST /work-items`): admin o jefe (403 al resto). El jefe siempre crea para su
 rol aunque envíe otro; el admin elige el rol o lo deja `Por asignar`. Se valida que el
 cliente exista y la ubicación sea de ese cliente, y que `assignee_id` exista en
-`public.users`.
+`public.users`. `scheduled_date` y `commitment_date` son opcionales (el formulario de
+alta no las pide; se completan al editar). Sin `commitment_date` el trabajo nunca
+queda `is_overdue`.
+
+Baja (`DELETE /work-items/{id}`, `role`/`user`/`user_id` en query): borrado lógico
+(`deleted_at`) por quien gestiona el trabajo (403 al resto, 404 si no lo ve o ya está
+eliminado). Las inspecciones vinculadas **no se borran**: solo se pone
+`work_item_id = NULL` (queda un evento `unlinked` por cada una) y quedan libres para
+otro trabajo. Deja un evento `deleted` y devuelve `unlinked_inspections`.
 
 ### Consulta
 
@@ -1138,7 +1147,9 @@ del trabajo.
   de cada cambio, la recarga y avanza `changes` para refrescar el detalle abierto.
   Envía `version` en status, follow-up, checklist y PUT; ante un 409 recarga.
 - `pages/tables/work-items` (ruta `/trabajos`, menú "Trabajos"): tablero, tabla y
-  resumen. Los filtros se aplican en el front sobre la lista que devuelve el API. El
+  resumen. Los filtros se aplican en el front sobre la lista que devuelve el API.
+  El formulario "Nuevo trabajo" oculta fecha programada y de compromiso; "Editar" las
+  muestra (opcionales). El detalle tiene "Eliminar" (con confirmación) si `can_manage`. El
   resumen se calcula ahí mismo (no usa `/work-items/summary`) para respetar los
   filtros. Las acciones se muestran según `can_manage` / `can_follow_up`.
   `/trabajos?id=X` abre el detalle.

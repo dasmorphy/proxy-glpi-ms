@@ -115,6 +115,15 @@ class WorkItemView(MethodView):
             read_body=True,
         )
 
+    def delete_work_item(self, id_work_item, **kwargs):
+        return self._run(
+            "delete_work_item",
+            lambda _, internal, external: self.work_item_use_case.delete_work_item(
+                id_work_item, self._query_params(), internal, external
+            ),
+            "Trabajo eliminado correctamente",
+        )
+
     def change_work_item_status(self, id_work_item, body=None, **kwargs):
         return self._run(
             "change_work_item_status",

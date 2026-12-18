@@ -47,7 +47,8 @@ class WorkItem(Base):
     priority = Column(Text, nullable=False)
 
     scheduled_date = Column(Date)
-    commitment_date = Column(Date, nullable=False)
+    # Opcional: el formulario de alta no la pide; se completa al editar
+    commitment_date = Column(Date)
     current_situation = Column(Text)
     next_step = Column(Text)
     next_step_date = Column(Date)

@@ -503,6 +503,38 @@ class WorkItemRepository:
                 session.rollback()
                 self._raise_database_error(exception, "Error al registrar el comentario", internal, external)
 
+    def delete_work_item(self, id_work_item, actor, internal, external):
+        """Borrado lógico (deleted_at). Los casos vinculados no se borran: solo se
+        les quita el work_item_id y quedan libres para otro trabajo."""
+        with self.db_telearseg.session_factory() as session:
+            try:
+                item = self._get_for_update(session, id_work_item, actor)
+                if not self.can_manage(item, actor):
+                    raise CustomAPIException("Solo el jefe del área puede eliminar el trabajo", 403)
+
+                inspections = session.execute(
+                    select(InspectionTechnical)
+                    .where(InspectionTechnical.work_item_id == item.id_work_item)
+                    .with_for_update()
+                ).scalars().all()
+                for inspection in inspections:
+                    inspection.work_item_id = None
+                    self._add_event(session, item, "unlinked", actor,
+                                    note=f"{inspection.type or 'Inspección'} {inspection.code or ''}".strip(),
+                                    inspection_id=inspection.id_inspection)
+
+                self._add_event(session, item, "deleted", actor, note=item.title)
+                item.deleted_at = datetime.now()
+                self._touch(item, actor)
+                session.commit()
+                return {
+                    "id_work_item": item.id_work_item,
+                    "unlinked_inspections": [inspection.id_inspection for inspection in inspections],
+                }
+            except Exception as exception:
+                session.rollback()
+                self._raise_database_error(exception, "Error al eliminar el trabajo", internal, external)
+
     # -------------------------------------------------- vínculo con inspecciones
 
     def link_inspection(self, id_work_item, inspection_id, actor, internal, external):

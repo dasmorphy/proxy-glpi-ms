@@ -3454,6 +3454,33 @@ paths:
         "500":
           $ref: "#/components/responses/ErrorResponse"
       x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
+    delete:
+      tags:
+      - Work Items
+      summary: Elimina el trabajo (borrado lógico)
+      description: >-
+        Solo quien gestiona el trabajo (admin o jefe del rol dueño). Marca deleted_at;
+        las inspecciones vinculadas no se borran, solo se les quita el work_item_id.
+      operationId: delete_work_item
+      parameters:
+        - $ref: "#/components/parameters/WorkItemIdPath"
+        - $ref: "#/components/parameters/WorkItemRole"
+        - $ref: "#/components/parameters/WorkItemUser"
+        - $ref: "#/components/parameters/WorkItemUserId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+      x-openapi-router-controller: swagger_server.controllers.work_item_controller.WorkItemView
   /work-items/{id_work_item}/status:
     post:
       tags:
@@ -3948,6 +3975,7 @@ components:
           type: string
           format: date
         commitment_date:
+          nullable: true
           type: string
           format: date
           example: "2026-12-15"

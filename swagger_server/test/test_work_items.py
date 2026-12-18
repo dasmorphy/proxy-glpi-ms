@@ -298,5 +298,38 @@ class TestLinkInspections(WorkItemTestCase):
         self.assertEqual(events[0]["inspection_id"], 47)
 
 
+class TestDelete(WorkItemTestCase):
+    def test_crear_sin_fechas(self):
+        id_work_item = self.create(JEFE_TECNICO, commitment_date=None, scheduled_date=None)
+        item = self.detail(id_work_item)
+        self.assertIsNone(item["commitment_date"])
+        self.assertFalse(item["is_overdue"])
+
+    def test_eliminar_libera_inspecciones(self):
+        id_work_item = self.create(JEFE_TECNICO, assignee_id=str(TECH_USER))
+        self.use_case.link_inspection(id_work_item, {"inspection_id": 45, **JEFE_TECNICO}, "i", "e")
+
+        # Solo quien gestiona el trabajo
+        self.assert_error(403, self.use_case.delete_work_item, id_work_item, TECNICO, "i", "e")
+        self.assert_error(404, self.use_case.delete_work_item, id_work_item, JEFE_COMERCIAL, "i", "e")
+
+        result = self.use_case.delete_work_item(id_work_item, JEFE_TECNICO, "i", "e")
+        self.assertEqual(result["unlinked_inspections"], [45])
+
+        with self.session() as session:
+            inspection = session.get(InspectionTechnical, 45)
+            self.assertIsNotNone(inspection)  # la inspección no se borra
+            self.assertIsNone(inspection.work_item_id)
+            self.assertIsNotNone(session.get(WorkItem, id_work_item).deleted_at)
+
+        self.assertEqual(self.use_case.get_work_items(ADMIN, "i", "e"), [])
+        self.assert_error(404, self.detail, id_work_item)
+        self.assert_error(404, self.use_case.delete_work_item, id_work_item, ADMIN, "i", "e")
+
+        # Queda libre para otro trabajo
+        other = self.create(JEFE_TECNICO)
+        self.use_case.link_inspection(other, {"inspection_id": 45, **JEFE_TECNICO}, "i", "e")
+
+
 if __name__ == "__main__":
     unittest.main()
